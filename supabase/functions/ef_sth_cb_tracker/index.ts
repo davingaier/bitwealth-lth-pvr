@@ -17,6 +17,7 @@ import { getServiceKey } from "../_shared/supabaseKeys.ts";
 import { getServiceClient } from "./client.ts";
 import { requireOrgAdmin } from "../_shared/adminAuth.ts";
 import { simParamsFromBtParams, simulateSthCb, SthCbSeriesRow, toNum } from "../_shared/sth_cb_simulator.ts";
+import { buildRulesSnapshot } from "../_shared/sth_cb_rules_panel.ts";
 
 const WARMUP_START = "2011-01-01";
 const ORG_FALLBACK = "b0a77009-03b9-44a1-ae1d-34f157d44a8b";
@@ -91,15 +92,27 @@ Deno.serve(async (req) => {
           price_usd: d.price_usd, sth_cost_basis_usd: d.sth_cost_basis_usd, price_to_cb_ratio: d.price_to_cb_ratio,
           lth_m050: b && Number.isFinite(b.m050) ? b.m050 : null, lth_p250: b && Number.isFinite(b.p250) ? b.p250 : null,
           position_state: d.position_state, signal_in_market: d.signal_in_market,
-          // signal_* = the decision taken at this close (executed tomorrow); action/rule = what was executed today.
+          // signal_* = the decision taken at this close; action/rule = the fill booked on this row. With
+          // execution_lag_days = 0 (default since 2026-11-22) both land on the same row at the signal close,
+          // which is the closest daily-bar proxy for the live ~03:30 UTC next-morning fill.
           signal_rule: d.signal_rule, signal_note: d.signal_note, target_alloc: d.target_alloc,
           signal_target_alloc: d.signal_target_alloc,
           action: d.action, rule: d.rule,
           nav_usd: d.nav_usd, hodl_nav_usd: hodl.get(d.trade_date) ?? null,
           btc_balance: d.btc_balance, cash_usd: d.usdt_balance + d.usdpc_balance * (d.usdpc_price_usd ?? 1),
           roc: d.roc, computed_at: now,
+          rules_snapshot: null as unknown,
         };
       });
+      // Live rules & distances panel — only the latest close carries it (one jsonb per tracker per day)
+      try {
+        const f = sim.final;
+        rows[rows.length - 1].rules_snapshot = buildRulesSnapshot(params.config, f.state, f.signal, {
+          close_date: f.close_date, px: f.px, cb: f.cb, roc: f.roc, extra: f.extra, position: f.position, held_alloc: f.held_alloc,
+        });
+      } catch (e) {
+        console.error("rules_snapshot failed", cfg.tracker_key, String((e as Error)?.message ?? e));
+      }
       for (let i = 0; i < rows.length; i += 500) {
         const { error } = await sb.schema("sth_cb").from("tracker_daily").upsert(rows.slice(i, i + 500), { onConflict: "org_id,tracker_key,date" });
         if (error) throw new Error(`tracker_daily upsert failed: ${error.message}`);

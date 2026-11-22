@@ -1001,7 +1001,7 @@
         <div class="risk-card"><div class="rt">Not low-volatility</div><p>When fully invested it carries Bitcoin's full daily volatility. The back-test's worst peak-to-trough fall was <span id="dd-risk"></span>; a client who joins just before a trend break will experience a loss first.</p></div>
         <div class="risk-card"><div class="rt">Not data-independent</div><p>Signals depend on third-party on-chain series. A different provider, a methodology change or an outage would change behaviour; BitWealth monitors data freshness daily and pauses trading when it is stale.</p></div>
         <div class="risk-card"><div class="rt">Bitcoin &amp; platform risk</div><p>Bitcoin is a high-risk asset. Assets are held at VALR, a regulated South African exchange; exchange insolvency, regulatory change and stable-coin issuer risk are outside BitWealth's control.</p></div>
-        <div class="risk-card"><div class="rt">Research results, not live results</div><p>The strategy has been researched and back-tested with next-day fills and the full fee stack; it has not yet produced a live track record. Live results will differ from back-tests.</p></div>
+        <div class="risk-card"><div class="rt">Research results, not live results</div><p>The strategy has been researched and back-tested with fills at the signal day's closing price and the full fee stack; it has not yet produced a live track record. Live results will differ from back-tests.</p></div>
       </div>
 
       <div class="section-heading">Frequently Asked Questions</div>
@@ -1048,7 +1048,7 @@
         ['<div class="v">' + Math.abs(H.max_dd_pct).toFixed(0) + '%</div><div class="l">worst drawdown</div><div class="s">Bitcoin: 83%</div>'],
         ['<div class="v">' + H.wf_beat + ' / ' + H.wf_total + '</div><div class="l">years beat holding</div><div class="s">out-of-sample walk-forward</div>']
       ].map(function (k) { return '<div class="kpi">' + k[0] + '</div>'; }).join('');
-      if (document.getElementById('kpi-note')) document.getElementById('kpi-note').textContent = 'Back-tested, ' + fmtD(H.start) + ' \u2192 ' + fmtD(H.end) + ', single $1,000 investment, next-day fills, full BitWealth fee stack. Research results, not live trading. Past performance does not guarantee future results.';
+      if (document.getElementById('kpi-note')) document.getElementById('kpi-note').textContent = 'Back-tested, ' + fmtD(H.start) + ' \u2192 ' + fmtD(H.end) + ', single $1,000 investment, signal-close fills, full BitWealth fee stack. Research results, not live trading. Past performance does not guarantee future results.';
       document.getElementById('years-lost').textContent = H.years_lost.join(' and ');
       document.getElementById('dd-risk').textContent = Math.abs(H.max_dd_pct).toFixed(0) + '%';
 

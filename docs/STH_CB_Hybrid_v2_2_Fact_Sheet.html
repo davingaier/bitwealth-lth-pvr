@@ -590,8 +590,8 @@
   };
   var hdr = function (first) { return '<tr><th>' + first + '</th><th class="r dim">v2.1</th><th class="r dim">v2.1 ×</th><th class="r">v2.2</th><th class="r">v2.2 ×</th><th class="r">v2.2 DD</th></tr>'; };
   document.getElementById('robustA').innerHTML = hdr('Scenario') +
-    row('As tested (next-day fills, all fees)', R.base, R1.base, true) +
-    row('Same-day fills', R.same_day, R1.same_day) +
+    row('As tested (signal-close fills, all fees)', R.base, R1.base, true) +
+    row('Next-day fills (legacy D+1 close)', R.next_day || R.same_day, R1.next_day || R1.same_day) +
     row('No BitWealth fees (gross)', R.gross, R1.gross) +
     row('STH cost basis −6 %', R.cb_shift['0.94'], R1.cb_shift['0.94']) + row('STH cost basis −3 %', R.cb_shift['0.97'], R1.cb_shift['0.97']) +
     row('STH cost basis +3 %', R.cb_shift['1.03'], R1.cb_shift['1.03']) + row('STH cost basis +6 %', R.cb_shift['1.06'], R1.cb_shift['1.06']) +

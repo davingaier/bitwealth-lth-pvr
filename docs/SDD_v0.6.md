@@ -3,11 +3,98 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-11-20 (v0.6.219)
+**Last updated:** 2026-11-22 (v0.6.221)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.221 – STH_CB fill convention → signal close everywhere (option b) + live "Rules & distances" panel on the tracker
+**Date:** 2026-11-22 · **Status:** ✅ Applied, deployed, tracker rebuilt, published figures regenerated · Migration: `20261122_sth_cb_same_day_fill_and_rules_panel.sql`
+
+**Fill convention (follows v0.6.220).** `executionLag` default → **0** (fill at the signal's UTC close) in
+`_shared/sth_cb_simulator.ts` (`simParamsFromBtParams`), `sth_cb.tracker_config.execution_lag_days` (all 4 rows + column
+default), `sth_cb_bt.bt_params` default, `public.create_public_sth_cb_backtest_run` (was hard-coded 1), the Admin
+back-tester select (same-day now first/selected), and the lab (`labArgsFrom`: `--next-day` restores the legacy D+1
+convention; `--same-day` still accepted). No live-trading code changes: `ef_sth_cb_generate_decisions` reads
+`signal_target_alloc` (today vs previous close), which is lag-independent. Tracker rebuilt (`chain:false`) → the 12 Nov
+row now carries `SELL R3 Trend exit @ $71,460` and the 13 Nov row is `HOLD`; v2.2 paper NAV $3,874,067 = the lab's
+same-day run to the dollar. **UI consequence handled:** because the paper fill now lands on the signal row, the tracker
+card's "pending signal" test (held vs target) would always read "Hold" on a signal day — it now compares
+`signal_target_alloc` against the previous row (the exact test the live decision EF uses) and shows the position live
+clients still hold "until the next pipeline run"; "Last trade" tile relabelled "(signal close)".
+
+**Published figures regenerated on the new convention (data to 2026-11-21):** `oos_data.ts` →
+`docs/sth_cb_oos_data.js` + `website/js/sth_cb_oos_data.js` (headline **$3.87M / 64.5× HODL / 130.5 % CAGR / DD 35.5 % /
+66 trades / WF 7/10**; HODL $60k; OOS forward top-1 3.59× / top-20 median 2.88× (20/20 beat HODL), reverse 1.13× / 1.53×;
+$2.4k+$200/mo plan 1/3/5 y OOS $4.3k / $11.3k / $32.4k). Website hero/strip (`index.html` 64.5× · ~2.9× OOS;
+`sth-cb.html` 64.5× · $60k holding · BTC CAGR 51 % · 21 Nov 2026 · "fills at the signal day's UTC close"), one-pager and
+fact-sheet wording ("signal-close fills"); `factsheet_data.ts` battery gained `next_day` (legacy) and all four
+`sth_cb_factsheet_data*.js` regenerated (fixed 2026-10-23 window; v2.2 $4.40M, 65 trades); fact-sheet robustness rows
+now read "Next-day fills (legacy D+1 close)". `robustness.ts` v2.2 (2017→11-21): signal-close $3.87M 64.5× / legacy
+$3.47M 57.8× / exchange-fees-only $7.21M 120×; CB ±1.5 % 40.9–57.2×; starts 2018→ 77.9×, 2020→ 11.9×, 2023→ 2.3×; WF 7/10.
+Note: the two OOS fits (20k-config random searches of 2026-11-06) were NOT re-run under lag=0 — their top-20 were
+re-*scored* on the test windows with signal-close fills. Signals are identical under both conventions so the ranking can
+only shuffle through fill-price noise; a full refit is a follow-up, not a blocker.
+
+**Rules & live distances panel.** New pure module `_shared/sth_cb_rules_panel.ts` — `buildRulesSnapshot(config, state,
+signal, inputs)` describes every rule the configuration enables (R1/R14 capitulation buys, R3 entry / R5 ladder / R8
+momentum re-entries with the R10 macro and R13 post-distribution blocks, R2 capitulation exit, R3 trend exit, R12
+trailing stop, R4 distribution, R15 scale-out ladder (next rung), R16 dip re-buy, plus the shared momentum and
+minimum-hold gates) with a one-line description, every parameter's threshold and **live value**, the signed % BTC move
+to the trigger, per-condition met/not-met, and a status (`fired` / `deferred` / `blocked` / `watch` / `n/a`) with a
+plain-English note of which gate is holding. It only *reports* the conditions `decideSthCb` evaluates — keep the two in
+sync. `simulateSthCb` now returns `final` (state, signal, px/cb/roc/extra, position, held_alloc) for it;
+`ef_sth_cb_tracker` writes the snapshot to the new `sth_cb.tracker_daily.rules_snapshot` (jsonb, latest row only;
+flows through `sth_cb_tracker_series` unchanged). Admin UI → On-Chain Charts → Strategy Tracker: the chart now sits in a
+two-column grid with a scrollable `<aside>` (collapses under 1100 px) that shows the inputs header (close, CB, ratio,
+ROC(2), ROC(3), CB slope, LTH −0.5σ/+0.5σ/+2.5σ, last buy/exit) and the rules sorted fired → deferred → blocked → watch
+→ n/a, then by |distance|; n/a rules render collapsed and dimmed. At the 2026-11-21 close for v2.2 it reads: position
+cash; **R14 LTH −0.5σ buy 0.6 % away but gated (ROC(3) −4.5 % < 0)**; R1 75 % CB −9.5 % away; R5 ladder re-entry +23 %;
+everything else n/a. Lab preview: `tools/sth_cb_lab/rules_now.ts --extras-file <json>`.
+
+**Also.** `with-secrets.ps1` pwsh-7 fix (`$Args` → `$Rest`) from v0.6.220 is in this commit set; Admin UI inline scripts
+re-checked (22/22 parse); edge functions `ef_sth_cb_tracker`, `ef_sth_cb_bt_execute` redeployed (`deno check` clean).
+
+### v0.6.220 – STH_CB tracker "LAST TRADE $68,314" vs live fill $71,103: simulator fills at the NEXT-DAY CLOSE (investigation, no rule change)
+**Date:** 2026-11-22 · **Status:** ✅ Explained & quantified; decision on fill convention pending with Davin
+
+**Observation (customer 999, 2026-11-13).** Signal: R3 trend exit on the 2026-11-12 close ($71,460). Live: LIMIT
+filled 03:29 UTC on the 13th at **$71,103**. Tracker card / chart marker / Recent-trades row: **$68,314** = the
+**13 Nov UTC close**. Verified in `sth_cb.tracker_daily` (11-12 `signal_target_alloc=0`, 11-13 `action=SELL`,
+`price_usd=68314`) and reproduced to the dollar by the lab.
+
+**Cause.** `_shared/sth_cb_simulator.ts` `executionLag=1` = "signal at close D, **fill at close D+1**". The
+comment says this "matches the live pipeline" — true for the *calendar* (orders go out on D+1) but not for the
+*price*: live fills at ~03:30 UTC on D+1, i.e. ~3.5 h after the signal close, not ~24 h. The tracker, the public /
+Admin back-testers and every lab optimisation run (2026-10-24 → 11-07 sprint) used lag=1. Nothing is "wrong" in
+the sense of look-ahead — the D+1 close is strictly *after* the decision — but the displayed fill is a modelling
+convention, not the executed price.
+
+**Impact on the optimisation — quantified (lab, UTC-close series refreshed to 2026-11-21, v2.2 extras from
+`tracker_config`, $1k 2017-01-01, full fees):**
+
+| fill convention | trades | max DD | final NAV | ×HODL | CAGR |
+|---|---|---|---|---|---|
+| next-day close (lag=1, used everywhere) | 66 | −35.5 % | $3,471,841 | 57.8× | 128.0 % |
+| same-day close (lag=0, ≈ live 03:30Z) | 66 | −35.5 % | $3,874,067 | 64.5× | 130.5 % |
+
+Identical trade list (same 66 dates/rules, same drawdown) — the parameters act on closes, which the live
+pipeline uses identically, so **the rule tuning is unaffected**. Only the realised price of each fill differs by a
+random ~20 h move; over the full history that nets **+11.6 % in favour of the live-like convention**, i.e. the
+published figures are *conservative*, not flattered. Not yet done: re-ranking the alternative configs under lag=0
+(the winner's margin could in principle shift; its absolute result improves).
+
+**Lab notes.** `--same-day` toggles lag=0. Refresh order matters: `fetch.ts` (RB on-chain base) **then**
+`fetch_closes.ts` (rebuilds `series_close.json` from the base) — the reverse leaves the close series stale at the
+old `to`. `tools/with-secrets.ps1` broke under pwsh 7 (`$Args` is an automatic variable there) — param renamed
+`$Rest`.
+
+**Options (Davin to choose):** (a) keep lag=1 as the conservative convention but relabel the card/marker
+"simulated fill (next-day close)" and show the signal close alongside; (b) switch tracker + back-testers + lab to
+same-day close (closer to live; published figures rise ~7–12 % and `oos_data.ts` must be regenerated); (c) model
+the fill as D close + a small slippage haircut. Recommendation: (a) now, (b) only together with a re-run of the
+robustness/OOS tables.
 
 ### v0.6.219 – Std DCA / HODL benchmark series froze for every STH_CB customer; frozen CI price still read by two RPCs
 **Date:** 2026-11-20 · **Status:** ✅ Fixed, applied, recomputed · Migrations: `20261120_fix_benchmark_carry_forward_sth_cb.sql`, `20261120_rpc_btc_price_rb_not_frozen_ci.sql`

@@ -80,8 +80,18 @@ deno run -A tools/sth_cb_lab/run.ts
 
 With no options this simulates the **default strategy** (70 % capitulation buy, exit at the cost basis,
 105 % trend entry, 95 % trend exit, momentum gate ROC-5 ≤ 0 %) from **2015-01-04 to the latest date**
-with **$10 000 upfront + $500 per month**, next-day fills, and the full BitWealth fee stack.
+with **$10 000 upfront + $500 per month**, signal-close fills (see "Fill convention" below), and the full BitWealth fee stack.
 
+
+### Fill convention (changed 2026-11-22)
+
+Signals are evaluated on the daily UTC close. Since 2026-11-22 the simulator, the tracker, both back-testers and every
+lab script fill **at that same close** (`executionLag = 0`). Live orders go out at ~03:30 UTC the next morning, i.e.
+~3.5 h after the signal close, so the signal close is the closest daily-bar proxy (2026-11-13 trend exit: live fill
+$71,103 vs signal close $71,460 vs the old next-day close $68,314). The previous convention (fill at the D+1 close,
+`--next-day`) lagged live execution by ~24 h; it never looked ahead, and the trade list is identical under both — only
+fill prices differ (v2.2 2017→2026-11-21: 57.8× → 64.5× HODL). Any figure quoted from before 2026-11-22 is on the
+next-day convention. Refresh order: `fetch.ts` **then** `fetch_closes.ts` (the close series is built on the base file).
 ### Options
 
 | Option | Meaning | Default |
@@ -90,7 +100,7 @@ with **$10 000 upfront + $500 per month**, next-day fills, and the full BitWealt
 | `--end 2024-12-31` | Last trading day | latest date in the cache |
 | `--upfront 1000` | Lump sum invested on day 1 (USDT) | `10000` |
 | `--monthly 100` | Contribution on the first trading day of every month | `500` |
-| `--same-day` | Fill at the same close as the signal (how ChartInspect back-tests). Without it the fill happens at the *next* day's close, which is what the live pipeline can actually achieve | next-day |
+| `--next-day` | Fill at the *next* day's close instead of the signal close (the pre-2026-11-22 convention; ~24 h lag — kept for comparison). `--same-day` is accepted and is now the default | signal-close (same-day) |
 | `--fees exchange_only` | Only VALR exchange fees, no BitWealth management/performance fees, no USDPC. Use this to compare like-for-like with ChartInspect's numbers | `full` |
 | `--trade-bps 10` | Exchange fee on each BTC buy/sell in basis points (ChartInspect uses `fee 0.001` = 10 bps) | `8` (VALR) |
 | `--contrib-bps 0` | Fee on each contribution in basis points (ZAR→USDT). ChartInspect has none | `18` (VALR) |
@@ -185,7 +195,7 @@ deno run -A tools/sth_cb_lab/optimize.ts --grid '{"trendExitRatio":[0.90,0.93,0.
 | `--base '{...}'` | Start every combination from this config instead of the defaults — use it to lock in a winner from a previous idea before testing the next one | defaults |
 | `--top N` | How many rows to print | `20` |
 | `--workers N` | How many CPU cores to use | all |
-| `--start --end --upfront --monthly --fees --same-day` | Same meaning as in `run.ts` | same defaults |
+| `--start --end --upfront --monthly --fees --next-day` | Same meaning as in `run.ts` | same defaults |
 
 Speed: ~65 configurations per second without walk-forward (≈ 240 000 per hour).
 
@@ -232,7 +242,7 @@ gain in a handful of years and lost to HODL in seven. One with `1.4×` and `9/12
 more likely to keep working. Prefer breadth over a big headline number.
 
 Related: `--same-day` reproduces ChartInspect's fill assumption. Use it to check that your numbers
-line up with theirs; use the default next-day fills for decisions, because that is what the live
+line up with theirs; the default signal-close fill is also the closest proxy for what the live
 pipeline can execute.
 
 ### Reproducing ChartInspect's headline (and why it won't match exactly)
@@ -241,7 +251,7 @@ ChartInspect's script is a **single $1 000 lump sum from 2017-01-01, 0.1 % fee, 
 same-day fills, no management/performance fees**. The equivalent lab command is:
 
 ```powershell
-deno run -A tools/sth_cb_lab/run.ts --start 2017-01-01 --upfront 1000 --monthly 0 --fees exchange_only --trade-bps 10 --contrib-bps 0 --same-day --config '{"momoEnabled":false}'
+deno run -A tools/sth_cb_lab/run.ts --start 2017-01-01 --upfront 1000 --monthly 0 --fees exchange_only --trade-bps 10 --contrib-bps 0 --config '{"momoEnabled":false}'
 ```
 
 This gives ≈ 80 000 % ROI (≈ 9.6× HODL) against their 172 988 % (≈ 22× HODL). The remaining gap is the
@@ -260,7 +270,7 @@ At the end of every optimizer run you get:
 ```
 To reproduce #1 in the Admin UI, paste this into "Advanced (extras JSON)":
   {"trendExitRatio":0.97,"trendExitConfirmDays":2}
-and set the SAME window and contributions: Start 2015-01-04, End 2026-10-23, Upfront $10000, Monthly $500, next-day fill.
+and set the SAME window and contributions: Start 2015-01-04, End 2026-10-23, Upfront $10000, Monthly $500, same-day (signal-close) fill.
 ```
 
 1. Admin UI → **Strategy Back-Testing** → Strategy = **STH Cost Basis**.

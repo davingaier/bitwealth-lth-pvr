@@ -5,8 +5,8 @@
 # NOTE: if you launch powershell (5.1) through this wrapper, embedded double quotes in native-exe arguments are stripped
 #       (curl.exe -d '{"a":1}' -> {a:1}). Prefer pwsh, or pass JSON bodies with --data-binary "@file.json".
 param([Parameter(Mandatory = $true, Position = 0)] [string] $Exe,
-      [Parameter(ValueFromRemainingArguments = $true)] [string[]] $Args)
+      [Parameter(ValueFromRemainingArguments = $true)] [string[]] $Rest)
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
-try { & infisical run --env dev --recursive -- $Exe @Args; exit $LASTEXITCODE } finally { Pop-Location }
+try { & infisical run --env dev --recursive -- $Exe @Rest; exit $LASTEXITCODE } finally { Pop-Location }
 

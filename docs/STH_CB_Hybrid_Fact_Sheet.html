@@ -389,8 +389,8 @@
   var row = function (label, r, hi) { return '<tr><td' + (hi ? ' class="gold"' : '') + '>' + label + '</td><td class="r"><b>' + usdK(r.nav) + '</b></td><td class="r ' + (r.x >= 1 ? 'g' : 'rd') + '">' + x(r.x) + '</td><td class="r">' + Math.abs(r.dd) + '%</td></tr>'; };
   var hdr = '<tr><th>Scenario</th><th class="r">Final value</th><th class="r">vs HODL</th><th class="r">Max DD</th></tr>';
   document.getElementById('robustA').innerHTML = hdr +
-    row('As tested (next-day fills, all fees)', { nav: S.final_nav, x: S.nav_vs_hodl, dd: S.max_dd_pct }, true) +
-    row('Same-day fills', R.same_day) +
+    row('As tested (signal-close fills, all fees)', { nav: S.final_nav, x: S.nav_vs_hodl, dd: S.max_dd_pct }, true) +
+    row('Next-day fills (legacy D+1 close)', R.next_day || R.same_day) +
     row('No BitWealth fees (gross)', R.gross) +
     row('STH cost basis −6 %', R.cb_shift['0.94']) + row('STH cost basis −3 %', R.cb_shift['0.97']) +
     row('STH cost basis +3 %', R.cb_shift['1.03']) + row('STH cost basis +6 %', R.cb_shift['1.06']) +

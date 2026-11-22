@@ -98,7 +98,7 @@ for (const p of plan) console.log(`plan ${p.years}y: OOS $${p.oos.final_nav} vs 
 const out = {
   generated_at: new Date().toISOString().slice(0, 10),
   data_end: END,
-  method: "Parameters are fitted on one half of history (random search over the full strategy design space, 30 000 configurations + hill-climb, objective NAV ÷ HODL) and the winners are then run, untouched, on the other half. 'In-sample' = fitted on 2017–2026 and judged on 2017–2026. All figures after the full BitWealth fee stack, next-day fills, USDPC yield on.",
+  method: "Parameters are fitted on one half of history (random search over the full strategy design space, 30 000 configurations + hill-climb, objective NAV ÷ HODL) and the winners are then run, untouched, on the other half. 'In-sample' = fitted on 2017–2026 and judged on 2017–2026. All figures after the full BitWealth fee stack, fills at the signal's daily UTC close (live orders fill ~03:30 UTC the next morning), USDPC yield on.",
   headline_in_sample: { start: "2017-01-01", end: END, upfront: 1000, ...headline },
   splits,
   plan_basis: { upfront: 2400, monthly: 200, end: END },

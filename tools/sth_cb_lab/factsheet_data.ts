@@ -94,7 +94,10 @@ const run = (over: Partial<typeof lab> = {}, mutate?: (r: typeof rows[number]) =
 };
 const battery = (config: SthCbConfig) => ({
   base: run({}, undefined, config),
+  // Since 2026-11-22 the base run fills at the signal close; `same_day` is kept as an alias for the fact-sheet rows and
+  // `next_day` shows the legacy D+1-close convention (≈ 24 h lag) for comparison.
   same_day: run({ sameDay: true }, undefined, config),
+  next_day: run({ sameDay: false }, undefined, config),
   gross: run({ fees: "exchange_only" }, undefined, config),
   cb_shift: Object.fromEntries([0.94, 0.97, 1.03, 1.06].map((k) => [k, run({}, (r) => ({ ...r, cb: r.cb * k }), config)])),
   lth_shift: Object.fromEntries([0.95, 1.05].map((k) => [k, run({}, (r) => ({ ...r, bands: r.bands ? Object.fromEntries(Object.entries(r.bands).map(([a, v]) => [a, v == null ? v : Number(v) * k])) : r.bands }), config)])),

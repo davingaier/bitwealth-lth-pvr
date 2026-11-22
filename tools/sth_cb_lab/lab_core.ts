@@ -103,7 +103,9 @@ export function labArgsFrom(a: Record<string, string | boolean>, seriesTo: strin
     end: String(a.end ?? seriesTo),
     upfront: num("upfront", 10_000),
     monthly: num("monthly", 500),
-    sameDay: a["same-day"] === true || a.sameDay === true,
+    // Fill convention: same-day close by default since 2026-11-22 (≈ live 03:30 UTC next-morning fill);
+    // --next-day restores the pre-2026-11-22 D+1-close convention for comparison.
+    sameDay: !(a["next-day"] === true || a.nextDay === true || a["same-day"] === false),
     fees: a.fees === "exchange_only" ? "exchange_only" : "full",
     tradeBps: num("trade-bps", 8),
     contribBps: num("contrib-bps", 18),

@@ -10,17 +10,21 @@
 // plans (high-water mark), USDPC idle-cash yield with just-in-time conversion,
 // Std DCA and HODL benchmarks.
 //
-// Execution timing: executionLag = 1 → signal at close D, fill at close D+1
-// (matches the live pipeline); 0 → same-day fill (ChartInspect style).
+// Execution timing: executionLag = 0 (DEFAULT since 2026-11-22) → signal at close D, fill at close D
+// — the closest daily-bar proxy for the live pipeline, which fills ~03:30 UTC on D+1 (≈ 3.5 h after the
+// signal close). executionLag = 1 → fill at close D+1 (the pre-2026-11-22 convention; ~24 h lag, kept for
+// comparison). Neither looks ahead: the decision only ever uses closes up to D.
 // ===========================================================================
 
 import {
   computeRocSeries,
   decideSthCb,
   INITIAL_STH_CB_STATE,
+  positionOf,
   sigmaKey,
   SthCbConfig,
   SthCbExtraInputs,
+  SthCbPosition,
   SthCbSignal,
   SthCbState,
 } from "./sth_cb_strategy_logic.ts";
@@ -211,6 +215,18 @@ export interface SthCbSimResult {
     hodl: { final_nav_usd: number; final_roi_percent: number; final_cagr_percent: number; total_contrib_gross_usdt: number } | null;
     warmup: { rows: number; from: string | null; state_at_start: SthCbState };
   };
+  /** Latch state and rule inputs at the LAST close of the window (for the live rules panel). */
+  final: {
+    close_date: string;
+    px: number;
+    cb: number;
+    roc: number;
+    extra: SthCbExtraInputs;
+    state: SthCbState;
+    signal: SthCbSignal;
+    position: SthCbPosition;
+    held_alloc: number;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -266,7 +282,7 @@ export function simParamsFromBtParams(params: Record<string, unknown>): SthCbSim
     usdpcEnabled: toBool(params.usdpc_enabled, true),
     usdpcApy: toNum(params.usdpc_apy_percent, 10) / 100,
     usdpcConvFee: toNum(params.usdpc_conversion_fee_percent, 0.1) / 100,
-    executionLag: toNum(params.execution_lag_days, 1) === 0 ? 0 : 1,
+    executionLag: toNum(params.execution_lag_days, 0) === 1 ? 1 : 0,
     config,
   };
 }
@@ -614,6 +630,8 @@ export function simulateSthCb(rows: SthCbSeriesRow[], p: SthCbSimParams, opts: S
   let pending: SthCbSignal | null = p.executionLag === 1 ? lastSignal : null;
   let position = "cash";
   let currentAlloc = 0;
+  let finalSignal: SthCbSignal | null = null;
+  let finalHeldAlloc = 0;
   // Joining rule (Policy A by default). For 'next_signal' we need the previous target to detect an INCREASE.
   const joinNextSignal = config.joinPolicy === "next_signal";
   let everBought = false;
@@ -894,8 +912,12 @@ export function simulateSthCb(rows: SthCbSeriesRow[], p: SthCbSimParams, opts: S
     }
 
     pending = todaySignal;
+    finalSignal = todaySignal;
+    finalHeldAlloc = nav > 0 ? (btcBal * px) / nav : 0;
   }
 
+  const lastRow = prices[prices.length - 1];
+  const lastGi = warmupCount + prices.length - 1;
   const last = results[results.length - 1];
   const lastStd = stdBalances[stdBalances.length - 1];
   const lastHodl = hodlBalances[hodlBalances.length - 1];
@@ -937,6 +959,17 @@ export function simulateSthCb(rows: SthCbSeriesRow[], p: SthCbSimParams, opts: S
       std_dca: lastStd ? { final_nav_usd: lastStd.nav_usd, final_roi_percent: lastStd.total_roi_percent, final_cagr_percent: lastStd.cagr_percent } : null,
       hodl: lastHodl ? { final_nav_usd: lastHodl.nav_usd, final_roi_percent: lastHodl.total_roi_percent, final_cagr_percent: lastHodl.cagr_percent, total_contrib_gross_usdt: lastHodl.contrib_gross_usdt_cum } : null,
       warmup: { rows: warmupCount, from: warmup[0]?.close_date ?? null, state_at_start: stateAtStart },
+    },
+    final: {
+      close_date: lastRow.close_date,
+      px: lastRow.px,
+      cb: lastRow.cb,
+      roc: rocSeries[lastGi] ?? 0,
+      extra: extraAt(lastGi),
+      state,
+      signal: finalSignal!,
+      position: positionOf(state),
+      held_alloc: finalHeldAlloc,
     },
   };
 }

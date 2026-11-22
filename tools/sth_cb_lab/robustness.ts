@@ -26,8 +26,8 @@ console.log(`\nRobustness · ${lab.start} → ${lab.end} · $${lab.upfront} + $$
 console.log(`Config: ${JSON.stringify(lab.config)}\n`);
 
 console.log("1) Baseline");
-line("as configured (next-day fills, full fees)", run());
-line("same-day fills", run({ sameDay: true }));
+line("as configured (signal-close fills, full fees)", run());
+line("next-day fills (legacy D+1 close)", run({ sameDay: false }));
 line("exchange fees only (no BitWealth fees)", run({ fees: "exchange_only" }));
 
 console.log("\n2) Cost-basis data shifted (provider differences)");
