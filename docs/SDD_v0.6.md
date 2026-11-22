@@ -3,11 +3,37 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-11-22 (v0.6.221)
+**Last updated:** 2026-11-22 (v0.6.222)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.222 – Admin UI: new "Strategies" tab (STH_CB tracker + LTH PVR bands chart), cards doubled in width, website logo
+**Date:** 2026-11-22 · **Status:** ✅ UI only (no DB / edge changes) · File: `ui/Advanced BTC DCA Strategy.html`
+
+- **Strategies tab** (`#strategies-module`, nav slot after Strategy Maintenance). Hosts the *STH Cost Basis Hybrid —
+  Strategy Tracker* card (moved out of On-Chain Charts, incl. the rules panel) under `data-strategy="STH_CB"` and the
+  *LTH PVR Bands — Cross-check Chart* (moved out of Customer Transactions) under `data-strategy="LTH_PVR"`. It is a
+  multi-customer module (`isMultiCustomerModule`), so the context bar's **ACTIVE STRATEGY** selector lists the
+  production strategy catalogue exactly as on Customer Transactions and `updateStrategyVisibility()` reveals the
+  matching card; a hint (`#strategiesNoStrategy`) shows when nothing / a strategy without a card is selected. Lazy
+  loaders now key on `#strategies-module` and listen for a new `bw:strategy-changed` event (dispatched by
+  `updateStrategyVisibility`) to load and `chart.resize()` once a card becomes visible (Chart.js sizes to 0 inside
+  `display:none`). **Gotcha fixed:** the bands controller `<script>` sits earlier in the document than the new module,
+  so its `querySelector('#strategies-module')` ran before the DOM existed and the IIFE bailed silently — it is now
+  deferred to `DOMContentLoaded` (`initBandsChart`). CI Bands button removed; the chart is RB-only
+  (`currentSource='rb'`, hint text → `rb_bands_daily`). Active-tab CSS also gained the previously missing
+  `onchain-charts` / `support` selectors.
+- **Width:** every card/section constraint doubled — `.card` 1200→2400 px, `.subhead`/`.section-sep`/
+  `#daily-rules-runner` 1200→2400, inline `max-width` on cards 980→1960, 800→1600, 1000→2000, 1400→2800, 720→1440,
+  `.report-table` 1280→2560. Modals untouched. Cards now fill ~96 % of a 1900 px viewport.
+- **Logo:** header uses the website's mark + wordmark (`assets/bitwealth_icon_ondark_cropped.png` copied from
+  `website/images/` + "BitWealth" text, `header .brand`, same 40 px / 24 px / 700 weight as `.logo` in
+  `website/css/styles.css`); it links to `#management-module`. `#pdfLogo` (statement/PDF exports) still uses
+  `assets/logo.png`.
+- Verified in a headless browser: tab highlight, hint ↔ card switching for STH_CB / LTH_PVR, tracker chart 911 px wide
+  after reveal, bands card loads under the new controller, 22/22 inline scripts parse.
 
 ### v0.6.221 – STH_CB fill convention → signal close everywhere (option b) + live "Rules & distances" panel on the tracker
 **Date:** 2026-11-22 · **Status:** ✅ Applied, deployed, tracker rebuilt, published figures regenerated · Migration: `20261122_sth_cb_same_day_fill_and_rules_panel.sql`

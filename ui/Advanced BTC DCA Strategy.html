@@ -95,6 +95,9 @@
     body:not(:has(.module:target)) nav a[href="#management-module"],
     body:has(#management-module:target) nav a[href="#management-module"],
     body:has(#strategy-maintenance-module:target) nav a[href="#strategy-maintenance-module"],
+    body:has(#strategies-module:target) nav a[href="#strategies-module"],
+    body:has(#onchain-charts-module:target) nav a[href="#onchain-charts-module"],
+    body:has(#support-module:target) nav a[href="#support-module"],
     body:has(#import-module:target) nav a[href="#import-module"],
     body:has(#balance-maintenance-module:target) nav a[href="#balance-maintenance-module"],
     body:has(#transactions-module:target) nav a[href="#transactions-module"],
@@ -293,7 +296,7 @@
       .reports-controls label{justify-self:center}
     }
 
-    .card{max-width:1200px;margin:1rem auto 0;background:#fff;border:1px solid var(--border);border-radius:16px;box-shadow:0 1px 3px rgba(0,0,0,.05);padding:14px 16px 10px}
+    .card{max-width:2400px;margin:1rem auto 0;background:#fff;border:1px solid var(--border);border-radius:16px;box-shadow:0 1px 3px rgba(0,0,0,.05);padding:14px 16px 10px}
     .chart-title{text-align:center;margin:8px 0 6px}
     .chart-notice{display:none;text-align:center;color:var(--muted);margin:.75rem 0}
     .chart-toolbar{display:flex;justify-content:center;gap:.5rem;margin:4px 0 8px}
@@ -368,18 +371,18 @@
       color:var(--muted);
       font-weight:600;
       margin:1rem auto .5rem;
-      max-width:1200px;
+      max-width:2400px;
     }
     .section-sep{
       border:0;
       border-top:1px solid var(--border);
       margin:1rem auto;
-      max-width:1200px;
+      max-width:2400px;
       height:0;
     }
 
     /* Center the Run Daily Rules controls */
-    #transactions-module #daily-rules-runner{max-width:1200px;margin:.25rem auto 1rem;}
+    #transactions-module #daily-rules-runner{max-width:2400px;margin:.25rem auto 1rem;}
     #transactions-module #daily-rules-runner .run-toolbar{
       display:flex;
       flex-wrap:wrap;
@@ -515,6 +518,9 @@
       box-shadow:var(--shadow-sm);
     }
     header img{ height:48px; }
+    /* Brand = same mark + wordmark as the public website (.logo in website/css/styles.css) */
+    header .brand{ display:flex; align-items:center; gap:12px; text-decoration:none; color:var(--ink); font-size:24px; font-weight:700; letter-spacing:-.01em; }
+    header .brand img{ height:40px; width:auto; padding:0; }
 
     nav{
       background:var(--bg-nav);
@@ -543,6 +549,9 @@
     body:not(:has(.module:target)) nav a[href="#management-module"],
     body:has(#management-module:target) nav a[href="#management-module"],
     body:has(#strategy-maintenance-module:target) nav a[href="#strategy-maintenance-module"],
+    body:has(#strategies-module:target) nav a[href="#strategies-module"],
+    body:has(#onchain-charts-module:target) nav a[href="#onchain-charts-module"],
+    body:has(#support-module:target) nav a[href="#support-module"],
     body:has(#import-module:target) nav a[href="#import-module"],
     body:has(#balance-maintenance-module:target) nav a[href="#balance-maintenance-module"],
     body:has(#transactions-module:target) nav a[href="#transactions-module"],
@@ -1033,13 +1042,17 @@
 </head>
 <body>
   <header>
-    <img src="assets/logo.png" alt="BitWealth Logo" style="padding: 4px;">
+    <a class="brand" href="#management-module" title="BitWealth admin">
+      <img src="assets/bitwealth_icon_ondark_cropped.png" alt="BitWealth">
+      <span>BitWealth</span>
+    </a>
     <img id="pdfLogo" src="assets/logo.png" alt="BitWealth Logo" style="display:none" />
   </header>
 
   <nav id="topnav">
     <a href="#management-module">Customer Management</a>
     <a href="#strategy-maintenance-module">Strategy Maintenance</a>
+    <a href="#strategies-module">Strategies</a>
     <!-- <a href="#import-module">Import Daily Data</a> -->
     <!-- <a id="nav-cbm" class="top-tab" href="#balance-maintenance-module">Customer Balance Maintenance</a> -->
     <a href="#transactions-module">Customer Transactions</a>
@@ -1116,7 +1129,7 @@
       <h2>Customer Management</h2>
 
       <!-- Dashboard Metrics Card -->
-      <div class="card" style="max-width:980px;margin-bottom:1rem;">
+      <div class="card" style="max-width:1960px;margin-bottom:1rem;">
         <h3 style="margin:0 0 1rem;">Dashboard Metrics</h3>
         <div id="dashboardMetricsLoading" style="text-align:center;padding:2rem;color:var(--muted);">
           Loading metrics...
@@ -1171,7 +1184,7 @@
         </div>
       </div>
 
-      <div class="card" style="max-width:980px">
+      <div class="card" style="max-width:1960px">
         <h3 style="margin:0 0 .5rem;">Client Records</h3>
         <p class="small-muted" style="margin:0 0 1rem;">Create a new client (added as a prospect to the Onboarding Pipeline) or edit an existing client across all data tabs.</p>
         <div id="cmAlert" style="display:none;margin:.5rem 0 1rem;padding:.7rem 1rem;border-radius:10px;border:1px solid"></div>
@@ -2074,7 +2087,7 @@
         </div>
 
         <!-- Simulation Controls (Hidden by default) -->
-        <div id="simulationControls" class="card" style="display:none;max-width:800px;margin:2rem auto;">
+        <div id="simulationControls" class="card" style="display:none;max-width:1600px;margin:2rem auto;">
           <h3>Run Simulation</h3>
           <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:1rem;margin-bottom:1rem;">
             <div>
@@ -2117,12 +2130,12 @@
         </div>
 
         <!-- Simulation Results Panel (Hidden by default) -->
-        <div id="simulationResultsPanel" class="card" style="display:none;max-width:1000px;margin:2rem auto;">
+        <div id="simulationResultsPanel" class="card" style="display:none;max-width:2000px;margin:2rem auto;">
           <!-- Results populated dynamically -->
         </div>
 
         <!-- Optimization Controls (Hidden by default) -->
-        <div id="optimizationModal" class="card" style="display:none;max-width:900px;margin:2rem auto;position:relative;">
+        <div id="optimizationModal" class="card" style="display:none;max-width:1800px;margin:2rem auto;position:relative;">
           <button onclick="window.strategyMaintenance.closeOptimizationModal()" type="button" style="position:absolute;top:1rem;right:1rem;background:none;border:none;font-size:1.5rem;cursor:pointer;color:var(--muted);">&times;</button>
           
           <h3>Optimize Strategy Parameters</h3>
@@ -2209,7 +2222,7 @@
         </div>
 
         <!-- Optimization Results Panel (Hidden by default) -->
-        <div id="optimizationResultsPanel" class="card" style="display:none;max-width:1200px;margin:2rem auto;">
+        <div id="optimizationResultsPanel" class="card" style="display:none;max-width:2400px;margin:2rem auto;">
           <!-- Results populated dynamically -->
         </div>
 
@@ -2253,7 +2266,7 @@
         <h3>STH Cost Basis Strategy — tracked configurations</h3>
         <p style="color:var(--muted);margin-bottom:1rem;">
           Live clients follow one of these <code>sth_cb.tracker_config</code> rows (their <em>config_key</em>). Rules and parameters live in
-          <code>extras</code>; the daily state is rebuilt by <code>ef_sth_cb_tracker</code> and charted under On-Chain Charts → Strategy Tracker.
+          <code>extras</code>; the daily state is rebuilt by <code>ef_sth_cb_tracker</code> and charted under Strategies → STH Cost Basis Hybrid — Strategy Tracker.
           Back-test and optimise configurations in Strategy Back-Testing / <code>tools/sth_cb_lab</code>; promote a winner by inserting a new row.
         </p>
         <div style="overflow-x:auto">
@@ -2338,7 +2351,7 @@
         </div>
       </div>
 
-      <div class="card" id="balancesCard" style="display:none;max-width:1000px;margin:0 auto;">
+      <div class="card" id="balancesCard" style="display:none;max-width:2000px;margin:0 auto;">
         <h3>Exchange Balances</h3>
         <table class="details-table">
           <thead><tr><th>Asset</th><th>Available</th><th>Reserved</th></tr></thead>
@@ -2353,7 +2366,7 @@
 
       <div id="balancesError"></div>
 
-      <div class="card" data-strategy="ADV_DCA" style="max-width:1200px">
+      <div class="card" data-strategy="ADV_DCA" style="max-width:2400px">
         <h3 class="chart-title">Real Exchange Transactions</h3>
 
         <div class="reports-controls-outer">
@@ -2427,7 +2440,7 @@
       </div>
 
       <!-- LTH PVR BTC DCA – Ledger & Balances (skeleton for future wiring) -->
-      <div class="card strategy-hidden" data-strategy="LTH_PVR" style="max-width:1200px; margin-top:14px">
+      <div class="card strategy-hidden" data-strategy="LTH_PVR" style="max-width:2400px; margin-top:14px">
         <h3 class="chart-title">LTH PVR – Ledger &amp; Balances</h3>
 
         <div class="reports-controls-outer">
@@ -2478,7 +2491,7 @@
       <hr class="section-sep">
       <h3 class="subhead">Run Daily Rules</h3>
 
-      <section id="daily-rules-runner" data-strategy="ADV_DCA" style="max-width:980px;margin:0 auto;">
+      <section id="daily-rules-runner" data-strategy="ADV_DCA" style="max-width:1960px;margin:0 auto;">
         <div class="card">
           <h3>Create Daily Rules</h3>
           <p class="muted">Generate today’s buy/sell rules for all customers.</p>
@@ -2673,39 +2686,6 @@
           .lp-pipestatus .lp-ps-log .logbody{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.75rem;white-space:pre-wrap;color:var(--ink-soft);max-height:240px;overflow-y:auto}
         </style>
 
-        <!-- =============== Bands Chart (CI / RB) =============== -->
-        <div class="card" id="bandsChartCard">
-          <div class="bc-header">
-            <div>
-              <h3 class="bc-title">LTH PVR Bands — Cross-check Chart</h3>
-              <div class="bc-meta" id="bcMeta">Loading bands…</div>
-            </div>
-            <div class="bc-controls">
-              <div class="bc-toggle" role="tablist" aria-label="Bands source">
-                <button type="button" id="bcSrcCi" class="active" aria-pressed="true">CI Bands</button>
-                <button type="button" id="bcSrcRb" aria-pressed="false">RB Bands</button>
-              </div>
-              <div class="bc-toggle" role="tablist" aria-label="σ spacing mode" title="Log = ChartInspect-style geometric spacing from mean & +1σ. Linear = stored values used by the strategy.">
-                <button type="button" id="bcModeLog" class="active" aria-pressed="true">Log σ</button>
-                <button type="button" id="bcModeLin" aria-pressed="false">Linear σ</button>
-              </div>
-              <div class="bc-presets" id="bcPresets">
-                <button type="button" data-range="1M">1M</button>
-                <button type="button" data-range="6M">6M</button>
-                <button type="button" data-range="1Y">1Y</button>
-                <button type="button" data-range="5Y">5Y</button>
-                <button type="button" data-range="ALL" class="active">All</button>
-              </div>
-              <button type="button" id="bcResetZoom" title="Reset zoom (or double-click chart)" style="padding:.35rem .65rem;border:1px solid var(--border);border-radius:8px;background:var(--bg-elev);color:var(--ink);cursor:pointer;font-size:.8rem">Reset Zoom</button>
-            </div>
-          </div>
-          <div class="bc-canvas-wrap">
-            <canvas id="bandsChart"></canvas>
-          </div>
-          <div class="bc-status">
-            <span class="bc-hint" id="bcHint">Drag to zoom · double-click chart to reset · click legend items to hide/show bands. <strong>Log σ</strong> renders bands geometrically from the stored mean and +1σ to match ChartInspect's display. <strong>Linear σ</strong> plots the exact values stored in <code>ci_bands_daily</code> (μ + k·σ) that the strategy uses for decisions.</span>
-          </div>
-        </div>
 
         <!-- =============== Live Pipeline Card =============== -->
         <div class="card" id="livePipelineCard">
@@ -3150,24 +3130,23 @@
     })();
     </script>
 
-    <!-- ============ Bands Chart controller (CI / RB) ============ -->
+    <!-- ============ LTH PVR Bands chart controller (RB; lives in the Strategies tab) ============ -->
     <script>
-    (() => {
-      const root = document.querySelector('#transactions-module');
+    // The Strategies module is rendered further down the document, so wait for the DOM before looking it up.
+    const initBandsChart = () => {
+      const root = document.querySelector('#strategies-module');
       if (!root) return;
       const card = root.querySelector('#bandsChartCard');
       if (!card) return;
       const canvas = card.querySelector('#bandsChart');
       const metaEl = card.querySelector('#bcMeta');
-      const btnCi = card.querySelector('#bcSrcCi');
-      const btnRb = card.querySelector('#bcSrcRb');
       const btnModeLog = card.querySelector('#bcModeLog');
       const btnModeLin = card.querySelector('#bcModeLin');
       const presetsEl = card.querySelector('#bcPresets');
       const resetBtn = card.querySelector('#bcResetZoom');
 
       let chart = null;
-      let currentSource = 'ci';
+      let currentSource = 'rb';   // CI bands are frozen history (2026-05-19); the chart is RB-only since 2026-11-22
       let currentMode = 'log'; // 'log' (geometric, ChartInspect-style) | 'linear' (stored μ+kσ values)
       let zoomRegistered = false;
       const cache = { ci: null, rb: null };
@@ -3347,8 +3326,6 @@
 
       async function loadSource(source) {
         currentSource = source;
-        btnCi.classList.toggle('active', source === 'ci'); btnCi.setAttribute('aria-pressed', source === 'ci');
-        btnRb.classList.toggle('active', source === 'rb'); btnRb.setAttribute('aria-pressed', source === 'rb');
         metaEl.textContent = `Loading ${source.toUpperCase()} bands…`;
 
         if (cache[source]) { setMeta(cache[source], source); renderChart(cache[source]); applyActivePreset(); return; }
@@ -3387,8 +3364,6 @@
       }
 
       // Wire UI
-      btnCi.addEventListener('click', () => loadSource('ci'));
-      btnRb.addEventListener('click', () => loadSource('rb'));
       btnModeLog.addEventListener('click', () => setMode('log'));
       btnModeLin.addEventListener('click', () => setMode('linear'));
       presetsEl.addEventListener('click', (e) => {
@@ -3406,10 +3381,10 @@
         presetsEl.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.range === 'ALL'));
       });
 
-      // Lazy-load when entering the transactions module
+      // Lazy-load when entering the Strategies module (card is revealed by the ACTIVE STRATEGY selector)
       function maybeLoad() {
-        if (location.hash !== '#transactions-module') return;
-        if (cache[currentSource]) return;
+        if (location.hash !== '#strategies-module') return;
+        if (cache[currentSource]) { setTimeout(() => { try { chart?.resize(); } catch (_) {} }, 60); return; }
         // Wait for supabase auth before loading
         const tryLoad = () => {
           if (!window.supabaseClient) { setTimeout(tryLoad, 250); return; }
@@ -3422,9 +3397,10 @@
       }
       window.addEventListener('hashchange', maybeLoad);
       document.addEventListener('DOMContentLoaded', maybeLoad);
-      // If page loaded already on transactions hash
-      if (document.readyState !== 'loading') maybeLoad();
-    })();
+      document.addEventListener('bw:strategy-changed', maybeLoad);
+      maybeLoad();
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initBandsChart); else initBandsChart();
     </script>
 
     <!-- ============ Live Customer Transactions controller ============ -->
@@ -5405,7 +5381,7 @@
       <h2>Finance</h2>
       
       <!-- Main Account Accumulation Card -->
-      <div class="card" style="max-width: 1400px; margin-bottom: 1.5rem;">
+      <div class="card" style="max-width: 2800px; margin-bottom: 1.5rem;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
           <div>
             <h3>Main Account Accumulation</h3>
@@ -5467,7 +5443,7 @@
       </div>
       
       <!-- Accumulated Platform Fees Card -->
-      <div class="card" style="max-width: 1400px;">
+      <div class="card" style="max-width: 2800px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
           <div>
             <h3>Accumulated Platform Fees (Customer Subaccounts)</h3>
@@ -5576,7 +5552,7 @@
     <div id="partners-module" class="module">
       <h2>🤝 Partners</h2>
 
-      <div class="card" style="max-width:1400px;">
+      <div class="card" style="max-width:2800px;">
         <h3 style="margin-top:0;">Partner Portal Logins</h3>
         <p class="small-muted">Finova staff who can log in to the partner portal. Two-factor authentication is mandatory — a new user must set a password and enrol an authenticator app before they can see any client data.</p>
         <div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:end;margin:.75rem 0;">
@@ -5600,7 +5576,7 @@
         </table>
       </div>
 
-      <div class="card" style="max-width:1400px;">
+      <div class="card" style="max-width:2800px;">
         <h3 style="margin-top:0;">Subaccount Requests</h3>
         <p class="small-muted">Provisioning tasks queued for the partner. Raised automatically when a Finova-custody client reaches VALR Setup.</p>
         <div style="margin:.5rem 0;">
@@ -5622,7 +5598,7 @@
         <div id="pnReqMsg"></div>
       </div>
 
-      <div class="card" style="max-width:1400px;">
+      <div class="card" style="max-width:2800px;">
         <h3 style="margin-top:0;">Partner Withdrawals</h3>
         <p class="small-muted">ZAR withdrawals for Finova-custody clients. BitWealth converts to ZAR; Finova pays out and marks it paid; BitWealth confirms against VALR.</p>
         <div style="margin:.5rem 0;">
@@ -5637,7 +5613,7 @@
         </table>
       </div>
 
-      <div class="card" style="max-width:1400px;">
+      <div class="card" style="max-width:2800px;">
         <h3 style="margin-top:0;">Partner Fee Invoices</h3>
         <p class="small-muted">Monthly consolidated invoice to Finova (auto-issued 1st of each month, 06:30 UTC). "Held" fees are still in the client subaccount for Finova to move.</p>
         <div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:end;margin:.75rem 0;">
@@ -5654,7 +5630,7 @@
         </table>
       </div>
 
-      <div class="card" style="max-width:1400px;">
+      <div class="card" style="max-width:2800px;">
         <h3 style="margin-top:0;">Partner Settings</h3>
         <p class="small-muted">Where partner notifications are sent and the agreed turnaround times (business days). A reminder is emailed once when a task exceeds its turnaround.</p>
         <div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:end;margin:.75rem 0;">
@@ -5671,7 +5647,7 @@
     <!-- ===================== Support (admin inbox) ===================== -->
     <div id="support-module" class="module">
       <h2>🛟 Support Inbox</h2>
-      <div class="card" style="max-width:1400px;">
+      <div class="card" style="max-width:2800px;">
         <div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:end;margin-bottom:.75rem;">
           <label>Status
             <select id="supFilterStatus">
@@ -5742,7 +5718,7 @@
       </div>
 
       <!-- Ticket detail panel -->
-      <div id="supDetailPanel" class="card" style="display:none;max-width:1400px;margin-top:1rem;">
+      <div id="supDetailPanel" class="card" style="display:none;max-width:2800px;margin-top:1rem;">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;">
           <div>
             <div style="font-family:monospace;color:#888;font-size:12px;" id="supDetailNumber"></div>
@@ -5797,7 +5773,7 @@
       <h2>Administration</h2>
 
       <!-- Sign-in card (shown until you sign in as the admin email) -->
-      <div id="adminAuthCard" class="card" style="max-width:980px;">
+      <div id="adminAuthCard" class="card" style="max-width:1960px;">
         <h3>Sign in as Administrator</h3>
         <p class="small muted">Use the same email/password you created in <em>Supabase → Authentication → Users</em>.</p>
       <form id="adminLoginForm" onsubmit="return false;">   <!-- cancel native submit -->
@@ -5808,7 +5784,7 @@
       </div>
 
       <!-- Admin app (only visible to the configured admin email) -->
-      <div id="adminApp" class="card" style="display:none;max-width:1200px;">
+      <div id="adminApp" class="card" style="display:none;max-width:2400px;">
         <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
           <strong>Organisation:</strong>
           <select id="adminOrgSelect"></select>
@@ -6376,6 +6352,93 @@
     </div>
   </main>
 
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       STRATEGIES MODULE — live trackers / cross-check charts per production strategy.
+       Cards are gated by data-strategy and follow the context bar's ACTIVE STRATEGY selector
+       (same mechanism as Customer Transactions).
+  ════════════════════════════════════════════════════════════════════════ -->
+  <main>
+  <div id="strategies-module" class="module">
+    <h2>Strategies</h2>
+    <p id="strategiesNoStrategy" class="muted" style="margin:0 0 1rem;">Select a strategy in the <strong>Active strategy</strong> selector above to view its live tracker and charts.</p>
+
+    <div data-strategy="STH_CB" class="strategy-hidden">
+      <!-- ── STH CB Hybrid — Strategy Tracker (daily paper record) ──────────── -->
+      <style>@media (max-width: 1100px) { #sthTrackerBody { grid-template-columns: 1fr !important; } #sthTrackerRules { max-height: none !important; } }</style>
+      <div class="card" id="sthTrackerCard" style="margin-bottom:1rem;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;">
+          <div>
+            <h3 class="bc-title" style="margin:0;">STH Cost Basis Hybrid — Strategy Tracker</h3>
+            <div class="bc-meta" id="sthTrackerMeta" style="font-size:.8rem;color:var(--muted);margin-top:.25rem;">Loading…</div>
+          </div>
+          <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
+            <select id="sthTrackerKey" title="Which tracked configuration to display (rows in sth_cb.tracker_config)" style="padding:.3rem .5rem;border:1px solid var(--border);border-radius:8px;background:var(--bg-elev);color:var(--ink);font-size:.8rem;max-width:260px;"></select>
+            <div class="bc-presets" id="sthTrackerPresets" style="display:flex;gap:.25rem;">
+              <button type="button" data-range="6M">6M</button>
+              <button type="button" data-range="1Y">1Y</button>
+              <button type="button" data-range="3Y" class="active">3Y</button>
+              <button type="button" data-range="5Y">5Y</button>
+              <button type="button" data-range="ALL">All</button>
+            </div>
+            <label style="font-size:.8rem;color:var(--muted);display:flex;align-items:center;gap:.35rem;"><input type="checkbox" id="sthTrackerShowNav" checked> NAV vs HODL</label>
+            <button type="button" id="sthTrackerReset" style="padding:.35rem .65rem;border:1px solid var(--border);border-radius:8px;background:var(--bg-elev);color:var(--ink);cursor:pointer;font-size:.8rem">Reset Zoom</button>
+          </div>
+        </div>
+        <div id="sthTrackerStatus" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.5rem;margin-top:.75rem;"></div>
+        <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,380px);gap:.75rem;margin-top:.75rem;align-items:start;" id="sthTrackerBody">
+          <div class="bc-canvas-wrap" style="position:relative;height:520px;min-width:0;">
+            <canvas id="sthTrackerChart"></canvas>
+          </div>
+          <aside id="sthTrackerRules" style="background:var(--bg-elev);border:1px solid var(--border);border-radius:8px;padding:.6rem .7rem;max-height:520px;overflow:auto;font-size:.78rem;">
+            <div style="color:var(--muted);">Rules &amp; live distances load with the tracker…</div>
+          </aside>
+        </div>
+        <div style="margin-top:.5rem;font-size:.75rem;color:var(--muted);">
+          Drag to zoom · double-click to reset · click legend items to toggle. Shading: <span style="color:#10b981">green</span> = capitulation hold, <span style="color:#f97316">orange</span> = trend hold.
+          ▲ buy / re-buy (drawn below the price line) · ▼ sell (drawn above it); v2 slices and dip re-buys use the smaller, lighter markers. Dashed lines are the rule thresholds as a % of the STH cost basis; purple = LTH PVR −0.5σ (buy) / +2.5σ (full exit).
+          The signal is evaluated on the daily UTC close and the paper record fills at that same close (since 2026-11-22; live orders fill ~03:30 UTC the next morning, so the marker/table price is the signal close, not the exact VALR fill). The status panel shows the position held (and, for v2, the % of the portfolio still in BTC) <em>and</em> what the latest close instructs for tomorrow.
+          The right-hand panel lists every rule the selected configuration enables, its parameters, the live value of each input at the latest close, how far price is from the trigger, and which gate (if any) is holding it — sorted so the rule closest to firing is on top.
+          Use the selector (top right) to switch between tracked configurations (Hybrid v1 = single all-out; Hybrid v2 = momentum-gated ladder 75/50/25/0 % at LTH +1/1.5/2/2.5σ with dip re-buy; Hybrid v2.1 = same ladder with optimised slice sizes 30/20/10/0 %; Hybrid v2.2 = no-loss ladder 50/20/10/0 % at +0.5/1/1.5/2.5σ, 3-day capitulation gate).
+          Figures are a $1,000 paper record from 2017-01-01 after full BitWealth fees — see <code>docs/STH_CB_Hybrid_v2_1_Fact_Sheet.html</code> (v2.1) / <code>docs/STH_CB_Hybrid_v2_Fact_Sheet.html</code> (v2) / <code>docs/STH_CB_Hybrid_Fact_Sheet.html</code> (v1) for the rules.
+        </div>
+        <details style="margin-top:.5rem;font-size:.8rem;"><summary style="cursor:pointer;color:var(--muted);">Recent trades</summary><div id="sthTrackerTrades" style="margin-top:.4rem;max-height:220px;overflow:auto;"></div></details>
+      </div>
+    </div>
+
+    <div data-strategy="LTH_PVR" class="strategy-hidden">
+    <!-- =============== LTH PVR Bands — Cross-check Chart (RB) =============== -->
+    <div class="card" id="bandsChartCard">
+      <div class="bc-header">
+        <div>
+          <h3 class="bc-title">LTH PVR Bands — Cross-check Chart</h3>
+          <div class="bc-meta" id="bcMeta">Loading bands…</div>
+        </div>
+        <div class="bc-controls">
+          <div class="bc-toggle" role="tablist" aria-label="σ spacing mode" title="Log = ChartInspect-style geometric spacing from mean & +1σ. Linear = stored values used by the strategy.">
+            <button type="button" id="bcModeLog" class="active" aria-pressed="true">Log σ</button>
+            <button type="button" id="bcModeLin" aria-pressed="false">Linear σ</button>
+          </div>
+          <div class="bc-presets" id="bcPresets">
+            <button type="button" data-range="1M">1M</button>
+            <button type="button" data-range="6M">6M</button>
+            <button type="button" data-range="1Y">1Y</button>
+            <button type="button" data-range="5Y">5Y</button>
+            <button type="button" data-range="ALL" class="active">All</button>
+          </div>
+          <button type="button" id="bcResetZoom" title="Reset zoom (or double-click chart)" style="padding:.35rem .65rem;border:1px solid var(--border);border-radius:8px;background:var(--bg-elev);color:var(--ink);cursor:pointer;font-size:.8rem">Reset Zoom</button>
+        </div>
+      </div>
+      <div class="bc-canvas-wrap">
+        <canvas id="bandsChart"></canvas>
+      </div>
+      <div class="bc-status">
+        <span class="bc-hint" id="bcHint">Drag to zoom · double-click chart to reset · click legend items to hide/show bands. <strong>Log σ</strong> renders bands geometrically from the stored mean and +1σ to match ChartInspect's display. <strong>Linear σ</strong> plots the exact values stored in <code>rb_bands_daily</code> (μ + k·σ) that the strategy uses for decisions.</span>
+      </div>
+    </div>
+    </div>
+  </div>
+  </main>
   <!-- ═══════════════════════════════════════════════════════════════════════
        ON-CHAIN CHARTS MODULE
   ════════════════════════════════════════════════════════════════════════ -->
@@ -6383,46 +6446,6 @@
   <div id="onchain-charts-module" class="module">
     <h2>On-Chain Charts</h2>
 
-    <!-- ── STH CB Hybrid — Strategy Tracker (daily paper record) ──────────── -->
-    <style>@media (max-width: 1100px) { #sthTrackerBody { grid-template-columns: 1fr !important; } #sthTrackerRules { max-height: none !important; } }</style>
-    <div class="card" id="sthTrackerCard" style="margin-bottom:1rem;">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;">
-        <div>
-          <h3 class="bc-title" style="margin:0;">STH Cost Basis Hybrid — Strategy Tracker</h3>
-          <div class="bc-meta" id="sthTrackerMeta" style="font-size:.8rem;color:var(--muted);margin-top:.25rem;">Loading…</div>
-        </div>
-        <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
-          <select id="sthTrackerKey" title="Which tracked configuration to display (rows in sth_cb.tracker_config)" style="padding:.3rem .5rem;border:1px solid var(--border);border-radius:8px;background:var(--bg-elev);color:var(--ink);font-size:.8rem;max-width:260px;"></select>
-          <div class="bc-presets" id="sthTrackerPresets" style="display:flex;gap:.25rem;">
-            <button type="button" data-range="6M">6M</button>
-            <button type="button" data-range="1Y">1Y</button>
-            <button type="button" data-range="3Y" class="active">3Y</button>
-            <button type="button" data-range="5Y">5Y</button>
-            <button type="button" data-range="ALL">All</button>
-          </div>
-          <label style="font-size:.8rem;color:var(--muted);display:flex;align-items:center;gap:.35rem;"><input type="checkbox" id="sthTrackerShowNav" checked> NAV vs HODL</label>
-          <button type="button" id="sthTrackerReset" style="padding:.35rem .65rem;border:1px solid var(--border);border-radius:8px;background:var(--bg-elev);color:var(--ink);cursor:pointer;font-size:.8rem">Reset Zoom</button>
-        </div>
-      </div>
-      <div id="sthTrackerStatus" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.5rem;margin-top:.75rem;"></div>
-      <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,380px);gap:.75rem;margin-top:.75rem;align-items:start;" id="sthTrackerBody">
-        <div class="bc-canvas-wrap" style="position:relative;height:520px;min-width:0;">
-          <canvas id="sthTrackerChart"></canvas>
-        </div>
-        <aside id="sthTrackerRules" style="background:var(--bg-elev);border:1px solid var(--border);border-radius:8px;padding:.6rem .7rem;max-height:520px;overflow:auto;font-size:.78rem;">
-          <div style="color:var(--muted);">Rules &amp; live distances load with the tracker…</div>
-        </aside>
-      </div>
-      <div style="margin-top:.5rem;font-size:.75rem;color:var(--muted);">
-        Drag to zoom · double-click to reset · click legend items to toggle. Shading: <span style="color:#10b981">green</span> = capitulation hold, <span style="color:#f97316">orange</span> = trend hold.
-        ▲ buy / re-buy (drawn below the price line) · ▼ sell (drawn above it); v2 slices and dip re-buys use the smaller, lighter markers. Dashed lines are the rule thresholds as a % of the STH cost basis; purple = LTH PVR −0.5σ (buy) / +2.5σ (full exit).
-        The signal is evaluated on the daily UTC close and the paper record fills at that same close (since 2026-11-22; live orders fill ~03:30 UTC the next morning, so the marker/table price is the signal close, not the exact VALR fill). The status panel shows the position held (and, for v2, the % of the portfolio still in BTC) <em>and</em> what the latest close instructs for tomorrow.
-        The right-hand panel lists every rule the selected configuration enables, its parameters, the live value of each input at the latest close, how far price is from the trigger, and which gate (if any) is holding it — sorted so the rule closest to firing is on top.
-        Use the selector (top right) to switch between tracked configurations (Hybrid v1 = single all-out; Hybrid v2 = momentum-gated ladder 75/50/25/0 % at LTH +1/1.5/2/2.5σ with dip re-buy; Hybrid v2.1 = same ladder with optimised slice sizes 30/20/10/0 %; Hybrid v2.2 = no-loss ladder 50/20/10/0 % at +0.5/1/1.5/2.5σ, 3-day capitulation gate).
-        Figures are a $1,000 paper record from 2017-01-01 after full BitWealth fees — see <code>docs/STH_CB_Hybrid_v2_1_Fact_Sheet.html</code> (v2.1) / <code>docs/STH_CB_Hybrid_v2_Fact_Sheet.html</code> (v2) / <code>docs/STH_CB_Hybrid_Fact_Sheet.html</code> (v1) for the rules.
-      </div>
-      <details style="margin-top:.5rem;font-size:.8rem;"><summary style="cursor:pointer;color:var(--muted);">Recent trades</summary><div id="sthTrackerTrades" style="margin-top:.4rem;max-height:220px;overflow:auto;"></div></details>
-    </div>
 
     <div class="card" id="pvrChartCard">
       <div class="bc-header" style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;">
@@ -6762,8 +6785,9 @@
       presetsEl?.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) applyPreset(b.dataset.range); });
       resetBtn?.addEventListener('click', () => applyPreset('ALL'));
       navToggle?.addEventListener('change', () => { if (!rows.length) return; const active = presetsEl.querySelector('button.active')?.dataset.range || 'ALL'; render(); applyPreset(active); });
-      const maybe = () => { if (location.hash === '#onchain-charts-module') load(); };
+      const maybe = () => { if (location.hash === '#strategies-module') load(); };
       window.addEventListener('hashchange', maybe); document.addEventListener('DOMContentLoaded', maybe); maybe();
+      document.addEventListener('bw:strategy-changed', () => { if (location.hash !== '#strategies-module') return; load(); setTimeout(() => { try { chart?.resize(); } catch (_) {} }, 60); });
     })();
 
     // ===================== On-Chain Charts =====================
@@ -9505,6 +9529,18 @@
       if (typeof window.strategyMaintenance?.updateNoStrategyMessage === 'function') {
         window.strategyMaintenance.updateNoStrategyMessage();
       }
+
+      // Strategies tab: hint when nothing (or a strategy without a tracker card) is selected
+      const stratMsg = document.getElementById('strategiesNoStrategy');
+      if (stratMsg) {
+        const hasCard = !!document.querySelector(`#strategies-module [data-strategy="${active}"]`);
+        stratMsg.style.display = hasCard ? 'none' : '';
+        stratMsg.innerHTML = active && !hasCard
+          ? `No tracker or chart is defined for <strong>${active}</strong> yet.`
+          : 'Select a strategy in the <strong>Active strategy</strong> selector above to view its live tracker and charts.';
+      }
+      // Lazy-loaded chart cards listen for this to (re)load / resize once they become visible
+      document.dispatchEvent(new CustomEvent('bw:strategy-changed', { detail: { code: active } }));
     }
 
     // Loads organisation(s) via my_orgs(), then portfolios via list_customer_portfolios()
@@ -9531,7 +9567,7 @@
       // Multi-customer modules: Customer Transactions and Strategy Maintenance
       const isMultiCustomerModule = () => {
         const hash = location.hash;
-        return hash === '#transactions-module' || hash === '#strategy-maintenance-module';
+        return hash === '#transactions-module' || hash === '#strategy-maintenance-module' || hash === '#strategies-module';
       };
 
       function setPortPlaceholder(txt){
@@ -12356,7 +12392,7 @@
     }
 
     /* === Performance tables under the chart === */
-    .report-table{ table-layout: fixed; width:96%; max-width:1280px; }
+    .report-table{ table-layout: fixed; width:96%; max-width:2560px; }
     .report-table th, .report-table td{ word-wrap: break-word; white-space: normal; }
     
     .report-tables-wrapper{
@@ -12366,7 +12402,7 @@
     }
     .report-table{
       width:96%;
-      max-width:1280px;
+      max-width:2560px;
       border-collapse:collapse;
       font-family: 'Aptos', system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
       font-size:13px;
@@ -12385,7 +12421,7 @@
     .report-table tbody tr:nth-child(odd) td{ background:#f3f4f6; } /* zebra */
     .report-table td.metric-cell{ font-weight:700; color:#0f172a; }
     .report-table td.metric-muted{ color:#9ca3af; font-weight:600; } /* “comparison” second row */
-    .report-table{ table-layout: fixed; width:96%; max-width:1280px; }
+    .report-table{ table-layout: fixed; width:96%; max-width:2560px; }
     .report-table th, .report-table td{ word-wrap: break-word; white-space: normal; }
 
     /* Dark-mode overrides — the hardcoded light zebra/header above render as
@@ -19272,7 +19308,7 @@ Momentum:
       Tests all valid parameter combinations (typically 30–40M) in 15–45 minutes. Results are sorted by your chosen objective.
     </p>
 
-    <div class="card" style="max-width:720px;margin:0 auto 2rem;">
+    <div class="card" style="max-width:1440px;margin:0 auto 2rem;">
       <h3 style="margin-top:0;">Optimization Setup</h3>
       <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:1rem;margin-bottom:1rem;">
         <div>
@@ -19324,7 +19360,7 @@ Momentum:
     </div>
 
     <!-- Progress -->
-    <div id="optProgress" style="display:none;max-width:720px;margin:0 auto 2rem;" class="card">
+    <div id="optProgress" style="display:none;max-width:1440px;margin:0 auto 2rem;" class="card">
     </div>
 
     <!-- Results -->
