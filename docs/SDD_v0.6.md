@@ -3,11 +3,44 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-11-22 (v0.6.222)
+**Last updated:** 2026-11-27 (v0.6.223)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.223 – Alert sweep (4 errors / 10 warns) + customer 999 second MSTRX purchase reconciled as a withdrawal
+**Date:** 2026-11-27 · **Status:** ✅ All non-info alerts resolved; ledger = VALR for 31 / 49 / 65 / 999 · Migrations: `20261127_exchange_accounts_key_invalid.sql`, `20261127_rb_fetch_after_publish_window.sql`
+
+**Customer 999 (MSTRX, 2026-11-20).** VALR history (pulled via the Vault `valr_sign` RPC — the Infisical copy of the
+master key is stale since the 11-12 rotation and returns 401): 15:31Z four `MARKET_SELL` fills 3,582.64 USDPC →
+4,293.99807596 USDT net (3.868 USDT fee netted in `creditValue` — verified against the balance arithmetic), then
+15:32–21:14Z three `LIMIT_BUY` fills 4,293.97176 USDT → 52.223336 MSTRX (holding now 85.2039304). Both sweep alerts
+(USDPC Δ −3,582.6353 ×180, USDT Δ +0.0275 ×179) reconcile exactly. Booked per the v0.6.198 precedent: `RECON 2026-11-27`
+**convert** (−3,582.64 USDPC / +4,293.998 USDT) + **withdrawal** (−4,293.972 USDT) dated 11-20, so the MSTRX money is an
+external flow (cost basis −4,294, TWR unaffected, MSTRX untracked). `ef_post_ledger_and_balances {from_date:11-20,
+to_date:11-27}` re-rolled the activity days; the idle days 11-21…25 had to be patched by hand because the roll only
+touches days with ledger activity and `carry_forward_daily_balances` never overwrites existing rows. Result 11-27:
+USDT 0.003893 / USDPC 26,871.868844 vs VALR 0.00511 / 26,871.873544. HODL / Std DCA recomputed on the new cost basis.
+
+**Alerts and fixes.**
+- `ef_deposit_scan` 401 for **customer 56** (API model, status `deposit`), 160× since 11-20 — the client's own VALR key is
+  rejected. New state `exchange_accounts.status = 'key_invalid'`: the scan flags the account once (single `warn`,
+  names the fix) and skips it thereafter; `ef_sync_valr_transactions` already skips non-`active` accounts. Trigger
+  `trg_exchange_accounts_key_restored` resets the flag to `active` when a new key is stored
+  (`store_customer_valr_api_keys` touches `api_key_verified_at`). 56 flagged. **Davin: ask Pieter for a new key.**
+- `ef_deposit_scan` 401 for 51 / 60, one-off 11-12 07:00Z = master-key rotation window → resolved.
+- `ef_post_ledger_and_balances` fee transfer for 44 (inactive), one-off 11-08, 0.03 USDT below threshold → resolved.
+- `ef_fetch_rb_bands` "null/zero" ×23 — RB publishes the prior day at **~00:30 UTC** (`fetched_at` 00:30:05 daily); the
+  00:00 guard and 00:20 primary always hit nulls. Guard skips before 00:25 UTC; primary moved to **00:32**.
+- Sweep dust: 49 +0.0100 USDT (fee rounding on the 11-13 conversions), 31 −0.0150 USDT (empty account) — manual
+  `adjustment` lines (the sweep deliberately never self-adjusts; see its header comment), today re-rolled.
+- 65 / 999 USDT ×1 today — race: ZAR→USDT landed 04:29, sweep 04:30 read live before the ledger posted; both swept.
+
+**Ops notes.** Re-rolling a back-dated ledger line: `ef_post_ledger_and_balances {from_date,to_date}` fixes the days
+with activity only — patch the idle days in between from the preceding row (or delete them and let carry-forward
+refill). Read VALR for a customer without local secrets: `select * from lth_pvr.valr_sign(cid,'GET',path,'','trade',null)`
+then call VALR with the returned key/ts/signature (+ `X-VALR-SUB-ACCOUNT-ID` when returned).
 
 ### v0.6.222 – Admin UI: new "Strategies" tab (STH_CB tracker + LTH PVR bands chart), cards doubled in width, website logo
 **Date:** 2026-11-22 · **Status:** ✅ UI only (no DB / edge changes) · File: `ui/Advanced BTC DCA Strategy.html`

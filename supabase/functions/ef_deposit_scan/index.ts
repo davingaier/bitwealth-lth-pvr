@@ -192,8 +192,9 @@ Deno.serve(async (req) => {
     const exchangeAccountIds = (strategies || []).map(s => s.exchange_account_id);
     const { data: accounts, error: accountError } = await supabase
       .from("exchange_accounts")
-      .select("exchange_account_id, subaccount_id, label")
+      .select("exchange_account_id, subaccount_id, label, status")
       .eq("exchange", "VALR")
+      .neq("status", "key_invalid")   // own-key accounts whose VALR key returned 401 — flagged below, cleared when the key is re-stored
       .in("exchange_account_id", exchangeAccountIds);
 
     if (accountError) {
@@ -513,10 +514,26 @@ Deno.serve(async (req) => {
         }
       } catch (balanceError) {
         console.error(`Error checking balance for customer ${customer.customer_id}:`, balanceError);
-        await logAlert(sbLthPvr, "ef_deposit_scan", "error",
-          `Balance check failed for customer ${customer.customer_id}: ${balanceError instanceof Error ? balanceError.message : String(balanceError)}`,
-          { customer_id: customer.customer_id, exchange_account_id: account.exchange_account_id },
-          customer.org_id, customer.customer_id);
+        const msg = balanceError instanceof Error ? balanceError.message : String(balanceError);
+        // An own-key (API-model) customer whose VALR key is rejected (401 / code -93) will fail on every scan until
+        // they supply a new key: flag the account once instead of raising an error every 30 minutes (customer 56,
+        // 160 alerts in a week). The flag is cleared by the trg_exchange_accounts_key_restored trigger when a new key
+        // is stored via lth_pvr.store_customer_valr_api_keys.
+        const unauthorized = /\b401\b|Unauthorized|"code":\s*-93/i.test(msg);
+        if (unauthorized && account.subaccount_id == null) {
+          await supabase.from("exchange_accounts")
+            .update({ status: "key_invalid", notes: `VALR key rejected (401) by ef_deposit_scan at ${new Date().toISOString()}` })
+            .eq("exchange_account_id", account.exchange_account_id);
+          await logAlert(sbLthPvr, "ef_deposit_scan", "warn",
+            `Customer ${customer.customer_id} (${customer.first_names} ${customer.last_name}): VALR API key rejected (401) — exchange account flagged key_invalid; deposit scanning paused until the client supplies a new key (Admin UI → Edit Client → API keys).`,
+            { customer_id: customer.customer_id, exchange_account_id: account.exchange_account_id, email: customer.email },
+            customer.org_id, customer.customer_id);
+        } else {
+          await logAlert(sbLthPvr, "ef_deposit_scan", "error",
+            `Balance check failed for customer ${customer.customer_id}: ${msg}`,
+            { customer_id: customer.customer_id, exchange_account_id: account.exchange_account_id },
+            customer.org_id, customer.customer_id);
+        }
         results.errors++;
       }
     }
