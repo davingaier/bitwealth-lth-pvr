@@ -22,6 +22,10 @@ waiting / deferred / armed / blocked forms; `… waiting (ROC)` maps to **deferr
 added (46/46 pass); v2.2 baseline byte-identical ($3,879,128 / 66 trades, data to 11-26); tracker rebuilt → 11-28 row
 reads `R14 waiting (ROC)`, panel R14 = deferred "below the band but ROC still negative", R1 = watch.
 `strategyEmail.sthCbReason` only sees BUY/SELL rules, so client copy is unaffected.
+**Follow-up (same day):** the parameter line read "price ≤ $59,732 → live $59,373 (+0.6% to go)" although the condition was
+met — `distance_pct` is the raw signed gap `level/price − 1` and the Admin UI printed it as "to go" unconditionally. UI only
+(`renderRules`): a met parameter now shows `0.0% to go · 0.6% past level` in green, and the rule-header `· ±x%` badge is
+shown only for WATCHING rules (meaningless once the trigger is met). Snapshot payload unchanged.
 
 **Armed capitulation buy — re-test on the live config (Davin's option 2, 27 Nov).** Grid `capBuyArmDays` 2/3/5/7 ×
 `capBuyArmCeilingRatio` 0.80/0.85/0.95 on v2.2 (3-day gate), UTC closes to 11-26, $1k 2017→: every variant loses from

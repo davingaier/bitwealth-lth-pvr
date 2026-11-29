@@ -6687,6 +6687,10 @@
           return da - db;
         });
         const distTxt = (d) => d == null ? '' : `${d >= 0 ? '+' : ''}${(d * 100).toFixed(1)}%`;
+        // distance_pct is the raw signed gap level/price − 1; once the condition is met there is nothing "to go".
+        const toGoTxt = (p) => p.met === true
+          ? `0.0% to go · ${Math.abs(p.distance_pct * 100).toFixed(1)}% past level`
+          : `${distTxt(p.distance_pct)} to go`;
         const i = snap.inputs || {};
         const head = `
           <div style="display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;flex-wrap:wrap;">
@@ -6711,13 +6715,13 @@
             return `<div style="display:grid;grid-template-columns:auto 1fr;gap:.35rem;align-items:start;padding:.15rem 0;border-top:1px dashed rgba(255,255,255,.06);">
               <span style="color:${dc};" title="${ok ? 'condition met' : bad ? 'condition not met' : 'not evaluable'}">${dot}</span>
               <span><span style="color:var(--muted);">${p.gate ? 'gate · ' : ''}${esc(p.label)}</span><br>
-                <span>${esc(p.threshold)}</span> <span style="color:var(--muted);">→ live</span> <b>${esc(p.live)}</b>${p.distance_pct != null ? ` <span style="color:${Math.abs(p.distance_pct) < 0.03 ? '#f59e0b' : 'var(--muted)'};">(${distTxt(p.distance_pct)} to go)</span>` : ''}</span>
+                <span>${esc(p.threshold)}</span> <span style="color:var(--muted);">→ live</span> <b>${esc(p.live)}</b>${p.distance_pct != null ? ` <span style="color:${p.met === true ? '#22c55e' : Math.abs(p.distance_pct) < 0.03 ? '#f59e0b' : 'var(--muted)'};">(${toGoTxt(p)})</span>` : ''}</span>
             </div>`;
           }).join('');
           return `<details ${dim ? '' : 'open'} style="margin:.35rem 0;border:1px solid var(--border);border-radius:6px;background:${dim ? 'transparent' : bg};opacity:${dim ? .6 : 1};">
             <summary style="cursor:pointer;padding:.35rem .5rem;display:flex;justify-content:space-between;gap:.5rem;align-items:center;list-style:none;">
               <span><b>${esc(r.id)}</b> ${esc(r.name)}</span>
-              <span style="white-space:nowrap;font-size:.68rem;color:${color};font-weight:700;">${label}${r.distance_pct != null && r.status !== 'fired' ? ` · ${distTxt(r.distance_pct)}` : ''}</span>
+              <span style="white-space:nowrap;font-size:.68rem;color:${color};font-weight:700;">${label}${r.distance_pct != null && r.status === 'watch' ? ` · ${distTxt(r.distance_pct)}` : ''}</span>
             </summary>
             <div style="padding:.2rem .5rem .45rem;">
               <div style="color:var(--muted);margin-bottom:.3rem;">${esc(r.description)}</div>
@@ -6726,7 +6730,7 @@
             </div>
           </details>`;
         }).join('');
-        rulesEl.innerHTML = head + body + `<div style="color:var(--muted);font-size:.68rem;margin-top:.4rem;">● = condition met · ○ = not met · "to go" = BTC price move needed to reach that level. Gates must all be met for the trigger to execute. Rules marked "not applicable now" belong to the opposite position state.</div>`;
+        rulesEl.innerHTML = head + body + `<div style="color:var(--muted);font-size:.68rem;margin-top:.4rem;">● = condition met · ○ = not met · "to go" = BTC price move still needed to reach that level (0.0% once met; "past level" = how far through it price is). Gates must all be met for the trigger to execute. Rules marked "not applicable now" belong to the opposite position state.</div>`;
       }
 
       async function loadSeries(key) {
