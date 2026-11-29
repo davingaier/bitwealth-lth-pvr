@@ -331,6 +331,17 @@ Deno.test("Idea 18: split entry — partial on the touch, full on confirmation; 
   assertEquals(exit.state.capTouchAlloc, undefined);
 });
 
+Deno.test("Idea 14: a gated LTH-band touch is labelled R14 waiting, not R1 (2026-11-28 display bug)", () => {
+  const cfg: SthCbConfig = { ...NO_MOMO, capBuyRocThreshold: 0, capBuyAtLthSigma: -0.5 };
+  // price 83 % of CB (above the 70 % line) but at/below the LTH −0.5σ band, ROC still negative
+  const wait = decideSthCb(83_000, CB, -0.02, CASH, cfg, { bands: { m050: 84_000 } });
+  assertEquals(wait.inMarket, false);
+  assertEquals(wait.rule, "R14 waiting (ROC)");
+  assertEquals(wait.note.includes("LTH PVR m050"), true);
+  const buy = decideSthCb(83_000, CB, 0.01, wait.state, cfg, { bands: { m050: 84_000 } });
+  assertEquals(buy.rule, "R14 Capitulation buy (LTH m050)");
+});
+
 Deno.test("Idea 19: capBuyRocLength gates R1 on extra.rocCap instead of the fast ROC", () => {
   const cfg: SthCbConfig = { ...NO_MOMO, capBuyRocThreshold: 0, capBuyRocLength: 4 };
   const wait = decideSthCb(65_000, CB, +0.05, CASH, cfg, { rocCap: -0.02 }); // fast ROC up, slow ROC still down → wait

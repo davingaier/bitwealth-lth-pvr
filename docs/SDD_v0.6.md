@@ -3,11 +3,34 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-11-27 (v0.6.223)
+**Last updated:** 2026-11-29 (v0.6.224)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.224 – STH_CB: "R1 FIRED TODAY" false positive on the rules panel; LTH-band touch now labelled R14 waiting. Armed-buy latch re-tested and rejected again
+**Date:** 2026-11-29 · **Status:** ✅ Deployed, tracker rebuilt; decision logic and trade list unchanged
+
+**Display bug (28 Nov close).** Price $59,373 closed below LTH −0.5σ ($59,732) with ROC(3) −1.8 % → the R14 trigger was
+met but gated; `action = HOLD`, no orders. Two cosmetic defects made the Admin card read "R1 — FIRED TODAY": (1) the
+engine's gated-capitulation branch reused the R1 wording for the band path (`signal_rule = "R1 waiting (ROC)"`, note
+"price 83% ≤ 75% of STH CB…" — false); (2) `sth_cb_rules_panel.ts` tested `fired` with `rule.startsWith("R1")`, which
+"R1 waiting (ROC)" satisfies. Fixes: `decideSthCb` labels the `viaLth` wait `R14 waiting (ROC)` with the band in the
+note (display string only); `fired()` now requires the exact rule prefix followed by a space and rejects the
+waiting / deferred / armed / blocked forms; `… waiting (ROC)` maps to **deferred** on R1 or R14 respectively. Unit test
+added (46/46 pass); v2.2 baseline byte-identical ($3,879,128 / 66 trades, data to 11-26); tracker rebuilt → 11-28 row
+reads `R14 waiting (ROC)`, panel R14 = deferred "below the band but ROC still negative", R1 = watch.
+`strategyEmail.sthCbReason` only sees BUY/SELL rules, so client copy is unaffected.
+
+**Armed capitulation buy — re-test on the live config (Davin's option 2, 27 Nov).** Grid `capBuyArmDays` 2/3/5/7 ×
+`capBuyArmCeilingRatio` 0.80/0.85/0.95 on v2.2 (3-day gate), UTC closes to 11-26, $1k 2017→: every variant loses from
+every start year 2017–2024 — arm 2d 47.6–56.6× vs 64.2×; arm ≥ 3d 23–29× with DD 42 % vs 36 %. Per-episode: the arm
+buys the first bounce instead of the low in Mar-2018 ($8,600 vs $7,056), May-2021 ($37–39k vs $34,663), **May-2022
+($30,087 LUNA bounce vs $20,574 3AC low)**, Oct-2019 (95 % ceiling) and even Feb-2026 ($68,854 vs $65,872). Only the
+5-day arm would have bought this month (23 Nov, $61,271, 84 % CB — the 80 % ceiling blocks it). None of the harmful
+episodes were LTH-band touches, so an R14-only latch would avoid them but the two band episodes (Oct-2019, Jun-2022)
+also buy a bounce. **Decision (Davin): keep v2.2 unchanged.** Grid scorer deleted after the test.
 
 ### v0.6.223 – Alert sweep (4 errors / 10 warns) + customer 999 second MSTRX purchase reconciled as a withdrawal
 **Date:** 2026-11-27 · **Status:** ✅ All non-info alerts resolved; ledger = VALR for 31 / 49 / 65 / 999 · Migrations: `20261127_exchange_accounts_key_invalid.sql`, `20261127_rb_fetch_after_publish_window.sql`

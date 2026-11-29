@@ -537,8 +537,11 @@ export function decideSthCb(
       rule = `R18 Capitulation touch → ${pct(config.capBuyTouchAlloc)} BTC`;
       note = `price ${pct(ratio)} ≤ ${pct(cTiers[hit - 1].ratio)} of STH CB, ROC ${(rocCap * 100).toFixed(1)}% < thr — partial until confirmed`;
     } else if (hit > (s.capTierLevel ?? 0) && !rocOk) {
-      rule = armed ? "R17 armed (ROC)" : "R1 waiting (ROC)";
-      note = `price ${pct(ratio)} ${armed ? "armed at" : "≤"} ${pct(cTiers[hit - 1].ratio)} of STH CB but ROC ${(rocCap * 100).toFixed(1)}% < thr`;
+      // Label the trigger that was actually hit: the LTH band (R14) or the STH-CB line (R1). Display only.
+      rule = armed ? "R17 armed (ROC)" : viaLth ? "R14 waiting (ROC)" : "R1 waiting (ROC)";
+      note = viaLth
+        ? `price ${px.toFixed(0)} ≤ LTH PVR ${lthCapKey} ${lthCapLevel.toFixed(0)} but ROC ${(rocCap * 100).toFixed(1)}% < thr`
+        : `price ${pct(ratio)} ${armed ? "armed at" : "≤"} ${pct(cTiers[hit - 1].ratio)} of STH CB but ROC ${(rocCap * 100).toFixed(1)}% < thr`;
     } else if (s.capLatch && !s.trendLatch && typeof s.capTouchAlloc === "number" && rocOk && ratio <= (config.capBuyArmCeilingRatio ?? capExitRatio)) {
       // idea 18: momentum has turned while still below the ceiling — complete the capitulation entry
       s.capTouchAlloc = undefined;

@@ -97,7 +97,15 @@ export function buildRulesSnapshot(
     const k = typeof sigma === "number" ? sigmaKey(sigma) : null;
     return k ? bands[k] : null;
   };
-  const fired = (prefix: string) => signal.rule.startsWith(prefix);
+  // "fired" = the rule actually produced today's action. The engine also emits non-action rule strings for the SAME
+  // prefix ("R1 waiting (ROC)", "R14 waiting (ROC)", "R17 armed (ROC)", "R2/R3/R15 deferred (…)"), so match on the
+  // exact prefix followed by a space AND exclude the waiting/deferred/armed/blocked forms.
+  const fired = (prefix: string) => {
+    const r = signal.rule;
+    if (!(r === prefix || r.startsWith(prefix + " "))) return false;
+    return !/\b(waiting|deferred|armed|blocked)\b/i.test(r.slice(prefix.length));
+  };
+  const waitingOn = (id: "R1" | "R14") => signal.rule === `${id} waiting (ROC)`;
   const deferredBy = (prefix: string) => signal.rule.startsWith(`${prefix} deferred`) ? signal.rule.replace(/^.*\((.*)\)$/, "$1") : null;
 
   // Shared inputs
@@ -143,7 +151,7 @@ export function buildRulesSnapshot(
         threshold: `≥ ${spct(config.capBuyRocThreshold)} (price has stopped falling)`, live: spct(rocCap), distance_pct: null, met: rocOk,
       });
     }
-    const status: RuleStatus = !applies ? "n/a" : fired("R1") ? "fired" : (priceMet && !rocOk) ? "deferred" : "watch";
+    const status: RuleStatus = !applies ? "n/a" : fired("R1") ? "fired" : (waitingOn("R1") || (priceMet && !rocOk)) ? "deferred" : "watch";
     card({
       id: "R1", name: tiers.length > 1 ? `Capitulation buy (tier ${(state.capTierLevel ?? 0) + 1})` : "Capitulation buy", kind: "entry",
       description: `Go ${pct(nextTier.alloc)} BTC when price closes at or below ${pct(nextTier.ratio)} of the short-term-holder cost basis` + (typeof config.capBuyRocThreshold === "number" ? ` and the ${rocCapLen ?? rocLen}-day rate of change has turned non-negative (the flush has stopped).` : "."),
@@ -154,7 +162,7 @@ export function buildRulesSnapshot(
     if (typeof config.capBuyAtLthSigma === "number") {
       const lvl = band(config.capBuyAtLthSigma);
       const met = lvl != null && px <= lvl;
-      const st: RuleStatus = !applies || inMarket ? "n/a" : fired("R14") ? "fired" : (met && !rocOk) ? "deferred" : "watch";
+      const st: RuleStatus = !applies || inMarket ? "n/a" : fired("R14") ? "fired" : (waitingOn("R14") || (met && !rocOk)) ? "deferred" : "watch";
       card({
         id: "R14", name: `Capitulation buy at LTH PVR ${sigmaLabel(config.capBuyAtLthSigma)}`, kind: "entry",
         description: `Alternative capitulation trigger: go all-in when price closes at or below the long-term-holder PVR ${sigmaLabel(config.capBuyAtLthSigma)} band (same ROC confirmation as R1).`,
