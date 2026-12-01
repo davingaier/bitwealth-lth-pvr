@@ -225,9 +225,14 @@
         
         const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
         
-        // Preserve return URL / admin_as param through login flow
+        // Preserve return URL / admin_as param through login flow.
+        // Only a same-origin portal path is honoured (admin_as / ?statement= deep links) — never
+        // an absolute or protocol-relative URL, so the parameter cannot be used as an open redirect.
         const loginParams = new URLSearchParams(window.location.search);
-        const returnTo = loginParams.get('return_to') || '';
+        const returnTo = (() => {
+            const raw = loginParams.get('return_to') || '';
+            return /^customer-portal\.html([?#]|$)/.test(raw) ? raw : '';
+        })();
 
         function portalUrl() {
           return returnTo ? returnTo : 'customer-portal.html';

@@ -10,7 +10,7 @@ import { getServiceKey } from "../_shared/supabaseKeys.ts";
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { logAlert } from "../_shared/alerting.ts";
-import { bandsTableForSource, normaliseBandSource, BandSource } from "../_shared/band_source.ts";
+import { bandsTableForSource, readBandSourceFromBody, BandSource } from "../_shared/band_source.ts";
 import { requireOrgAdminAuto, unauthorizedResponse } from "../_shared/adminAuth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") || Deno.env.get("SB_URL");
@@ -41,14 +41,13 @@ Deno.serve(async (req) => {
   try {
     console.log("Starting monthly fee close and invoice generation...");
 
-    // Optional band_source override (default 'ci' during CI->RB migration).
-    // Day 5 of CI->RB migration (2026-05-19): default is now RB. Callers can
-    // still pass { band_source: 'ci' } to recompute prior CI-based months.
+    // Optional band_source override; default RB. readBandSourceFromBody — not normaliseBandSource,
+    // whose undefined→'ci' default sent the cron's empty-body run to the frozen CI table (2026-12-01 fix).
     let bandSource: BandSource = "rb";
     try {
       if (req.headers.get("content-type")?.includes("application/json")) {
         const reqBody = await req.clone().json().catch(() => null);
-        bandSource = normaliseBandSource(reqBody?.band_source);
+        bandSource = readBandSourceFromBody(reqBody, "rb");
       }
     } catch (_e) { /* ignore */ }
     const bandsTable = bandsTableForSource(bandSource);

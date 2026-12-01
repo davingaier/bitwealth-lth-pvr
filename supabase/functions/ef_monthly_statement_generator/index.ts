@@ -7,7 +7,7 @@ import { getServiceKey } from "../_shared/supabaseKeys.ts";
 
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { bandsTableForSource, normaliseBandSource, BandSource } from "../_shared/band_source.ts";
+import { bandsTableForSource, readBandSourceFromBody, BandSource } from "../_shared/band_source.ts";
 import { customerStrategy, templateKeyFor } from "../_shared/strategyEmail.ts";
 import { requireOrgAdminAuto, unauthorizedResponse } from "../_shared/adminAuth.ts";
 
@@ -66,14 +66,15 @@ serve(async (req) => {
   try {
     console.log("[ef_monthly_statement_generator] Starting monthly statement generation");
 
-    // Optional band_source override (default 'ci' during CI->RB migration).
-    // Day 5 of CI->RB migration (2026-05-19): default is now RB. Callers can
-    // still pass { band_source: 'ci' } to regenerate historical CI statements.
+    // Optional band_source override; default RB (live) since the CI->RB migration.
+    // Callers can still pass { band_source: 'ci' } to regenerate historical CI statements.
+    // NOTE: must use readBandSourceFromBody — normaliseBandSource(undefined) returns 'ci', which
+    // silently sent the cron's empty-body run to the frozen CI table (price $77,031) until 2026-12-01.
     let bandSource: BandSource = "rb";
     try {
       if (req.headers.get("content-type")?.includes("application/json")) {
         const reqBody = await req.clone().json().catch(() => null);
-        bandSource = normaliseBandSource(reqBody?.band_source);
+        bandSource = readBandSourceFromBody(reqBody, "rb");
       }
     } catch (_e) { /* ignore */ }
     const bandsTable = bandsTableForSource(bandSource);
@@ -330,6 +331,9 @@ serve(async (req) => {
           management_fee_amount: fmtUsd(mgmtFeeUsd),
           management_fee_status_text: buildFeeStatusText(mgmtSchedule),
           portal_url: PORTAL_URL,
+          // Deep link: the portal pre-selects this month and starts the download after login
+          // (no bearer URL in the mail — the signed PDF link stays behind the portal session).
+          statement_url: `${PORTAL_URL}?statement=${prevYear}-${String(prevMonth).padStart(2, "0")}#statements`,
           website_url: WEBSITE_URL,
           download_url: statementData.downloadUrl ?? "",
         };

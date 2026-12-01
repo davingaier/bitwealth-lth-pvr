@@ -38,6 +38,7 @@ const SAMPLE: Record<string, string> = {
   transaction_id: "tx_abc123", reference: "BW-REF-001",
   ticket_id: "TICKET-001", subject_line: "Sample subject",
   portfolio_name: "LTH PVR BTC DCA", portal_url: "https://portal.bitwealth.co.za",
+  statement_url: "https://bitwealth.co.za/customer-portal.html?statement=2026-04#statements",
   kyc_url: "https://portal.bitwealth.co.za/kyc",
   withdrawal_amount: "R 10,000.00", wallet_address: "bc1qsample...",
   month: "April 2026", nav: "R 1,234,567.89", performance: "+12.34%",

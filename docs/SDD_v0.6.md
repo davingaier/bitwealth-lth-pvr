@@ -3,11 +3,59 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-11-29 (v0.6.224)
+**Last updated:** 2026-12-01 (v0.6.225)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.225 – Monthly statement e-mail: "View Full Statement" deep link; frozen-CI price in statements; `call_edge` dead for 19 days (Vault URL typo) + pg_net watchdog
+**Date:** 2026-12-01 · **Status:** ✅ Deployed; November PDFs regenerated in place; Vault secret corrected; watchdog live
+
+**1. Button opened the portal home.** Both `monthly_statement` / `monthly_statement_sth_cb` templates rendered the button
+as `href="{{portal_url}}"`; the generator's `download_url` was never referenced. Rather than e-mail a 365-day bearer
+link to a financial PDF, the generator now also supplies **`statement_url` = `<portal>?statement=YYYY-MM#statements`**
+and both templates point the button at it (`20261201_monthly_statement_button_deep_link.sql`, plain `replace()` on the
+one anchor — the live anchor is `class="button"`, not the inline-style markup of the 2025 seed). `customer-portal.html`
+parses `?statement=`, carries it through `login.html?return_to=…` when unauthenticated, and after
+`initializeStatementForm()` pre-selects year/month, scrolls to Statements and calls `downloadStatement({auto:true})`.
+Auto mode has no user gesture (a `target=_blank` click would be pop-up-blocked), so `deliverStatementPdf()` navigates to
+the signed URL with `?download=<filename>` (Content-Disposition attachment → the portal stays loaded). The interactive
+button is unchanged. `login.html` now honours `return_to` only when it matches `^customer-portal\.html([?#]|$)` — it was
+used verbatim before (open redirect; only the portal ever produced it, but the e-mail flow now depends on it).
+`ef_admin_email_templates` preview data gained `statement_url`.
+
+**2. "Current BTC Price $77,031" in the e-mail = frozen CI.** `ef_monthly_statement_generator`, `ef_generate_statement`
+and `ef_fee_monthly_close` all initialised `bandSource = "rb"` and then overwrote it with
+`normaliseBandSource(body?.band_source)`, whose undefined → **`'ci'`** default sent every empty-body (cron / portal)
+run to `ci_bands_daily`. Fixed to `readBandSourceFromBody(body, "rb")`. Impact: e-mail price field and the PDF's
+BTC→USD conversions (BTC-denominated fees, "≈ $" of the BTC balance). All four November recipients (31/49/65/999) were
+in cash on 30 Nov so the PDFs changed by cents; regenerated anyway via `ef_generate_statement {force:true}` (keeps
+`emailed_at` — no second e-mail). Browserless 429s when four renders run in parallel → regenerate sequentially.
+`ef_fee_monthly_close` is dormant (inserts columns `fee_invoices` does not have; zero invoices ever) — flagged, not fixed.
+
+**3. `lth_pvr.call_edge` had been failing since 12 Nov.** Regenerating via `call_edge` returned pg_net *"Couldn't resolve
+host name"*: Vault `ef_base_url` = `https://wq**mn**xpooabmedvtackji.functions.supabase.co` (typo, created 2025-11-01).
+It was inert while `call_edge` read `lth_pvr.settings`; `20261112_retire_app_secrets_vault_call_edge` made Vault the
+preferred source and from `invoker_logs` id 149223 every dispatch — **5,991 calls over 19 days** — went to the typo
+host. Affected crons (all `call_edge`): `lthpvr_rb_token_renew`, `lthpvr_rb_fetch`, `lthpvr_onchain_pvr_daily`,
+`lthpvr_std_dca_roll`, `lthpvr_withdrawal_queue` (*/5), `usdpc_sweep_hourly`, `real-txs-sync-valr-daily`,
+`lthpvr_fee_monthly_close`, `lthpvr_fee_invoice_email`; plus SQL callers `sth_cb.ensure_pipeline_today`,
+`lth_pvr.retry_pending_usdpc_conversions`, `public.alert_events_notify_security`. Why nothing visibly broke: the
+guard crons (`ensure_rb_bands_today`, `lth_pvr_resume_pipeline_*`, `ef_post_ledger_and_balances_30min`,
+`sync-valr-transactions-every-30-min`, `carry_forward_daily_balances`) use direct `net.http_post` with the correct
+host, so RB bands / on-chain / tracker / Std-DCA stayed current; no withdrawal was pending; RB token valid to 24 Dec.
+Residue: one orphan USDPC sweep intent (c65, 5.86 USDT, 12 Nov — USDT since swept, no exchange order) → `canceled`
+with note; the 13 Nov `valr_credential_access` critical alert's immediate e-mail was never sent (alert itself was
+resolved that day). **Fix:** `vault.update_secret` → `https://wqnmxpooabmedvtackji.supabase.co/functions/v1`
+(06:11 UTC); verified by the four statement regenerations returning 200.
+
+**4. Watchdog.** `lth_pvr.watch_pg_net_failures()` + cron `pg_net_failure_watch` (hourly :07): groups
+`net._http_response` rows with `status_code IS NULL` in the last 70 min by digit-normalised error class and raises one
+`alert_events` row per class per UTC day (`component='pg_net_transport'`, `dedup_key`), updating the open row on
+later runs; a resolved row for today's key counts as acknowledged. Severity: hard failures ≥ 3/h → error; the
+pre-existing 2–5/h "Timeout of 5000 ms (DNS time 5000 ms)" stalls on default-timeout direct crons stay `warn` unless
+≥ 10/h (follow-up: set `timeout_milliseconds` on those jobs). Today's two rows resolved with the incident note.
 
 ### v0.6.224 – STH_CB: "R1 FIRED TODAY" false positive on the rules panel; LTH-band touch now labelled R14 waiting. Armed-buy latch re-tested and rejected again
 **Date:** 2026-11-29 · **Status:** ✅ Deployed, tracker rebuilt; decision logic and trade list unchanged

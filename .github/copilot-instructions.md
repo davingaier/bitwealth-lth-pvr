@@ -58,6 +58,8 @@ retained only for historical back-test reproducibility.
 - All pipeline / statement / fee / back-tester EFs accept an optional `band_source` (`'rb'` | `'ci'`) in the request body. Default is `'rb'`.
 - Override is only useful for back-fills against historical CI data; live trading never overrides.
 - Shared helper: `supabase/functions/_shared/band_source.ts` (`BandSource`, `bandsTableForSource`, `normaliseBandSource`, `readBandSourceFromBody`).
+- **Read the body with `readBandSourceFromBody(body, "rb")` — never `normaliseBandSource(body?.band_source)`.** `normaliseBandSource(undefined)` returns `'ci'`, so an empty cron/portal body silently selects the frozen CI table ($77,031). This bit the monthly statement e-mail, the statement PDF and the fee close until 2026-12-01.
+- **`lth_pvr.call_edge` is fire-and-forget** (pg_net, 30 s): it logs the dispatch in `invoker_logs` but the HTTP outcome only lands in `net._http_response`. Its base URL comes from Vault `ef_base_url` — a host typo there killed every `call_edge` cron for 19 days (12 Nov→1 Dec 2026) without an alert. Hourly cron `pg_net_failure_watch` now raises `pg_net_transport` alerts; after touching Vault URLs or `call_edge`, confirm with `select error_msg, count(*) from net._http_response where status_code is null and created > now() - interval '1 hour' group by 1`.
 
 ### 2. Supabase Schema Organization
 

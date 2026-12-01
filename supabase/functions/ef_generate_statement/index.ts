@@ -24,7 +24,7 @@ import { getServiceKey } from "../_shared/supabaseKeys.ts";
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { logAlert } from "../_shared/alerting.ts";
-import { bandsTableForSource, normaliseBandSource, BandSource } from "../_shared/band_source.ts";
+import { bandsTableForSource, readBandSourceFromBody, BandSource } from "../_shared/band_source.ts";
 import { requireOrgAdmin } from "../_shared/adminAuth.ts";
 import {
   renderStatementHtml,
@@ -798,7 +798,8 @@ serve(async (req) => {
 
     const built = await buildStatementData({
       supabase, orgId: ORG_ID, customerId: customer_id, year, month,
-      bandSource: normaliseBandSource(body?.band_source),
+      // readBandSourceFromBody: an absent band_source must mean RB (normaliseBandSource(undefined) → 'ci', frozen).
+      bandSource: readBandSourceFromBody(body, "rb"),
     });
 
     const html = renderStatementHtml(built.data);

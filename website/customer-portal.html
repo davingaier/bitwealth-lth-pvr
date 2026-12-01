@@ -967,6 +967,13 @@
         // Check for admin impersonation param
         const urlParams = new URLSearchParams(window.location.search);
         const adminAsCustomerId = urlParams.get('admin_as') ? parseInt(urlParams.get('admin_as')) : null;
+        // Statement deep link from the monthly e-mail: ?statement=YYYY-MM#statements
+        const statementLink = (() => {
+            const m = /^(\d{4})-(\d{1,2})$/.exec(urlParams.get('statement') || '');
+            if (!m) return null;
+            const year = parseInt(m[1]), month = parseInt(m[2]);
+            return month >= 1 && month <= 12 ? { year, month } : null;
+        })();
 
         // Helper function for navigation scrolling
         function scrollToSection(sectionId) {
@@ -987,10 +994,13 @@
             const { data: { session }, error } = await sb.auth.getSession();
             
             if (error || !session) {
-                // Not logged in - redirect to login, preserving return URL for admin_as
+                // Not logged in - redirect to login, preserving the return URL for
+                // admin_as and for statement deep links from the monthly e-mail.
                 const returnTo = adminAsCustomerId
                   ? encodeURIComponent('customer-portal.html?admin_as=' + adminAsCustomerId)
-                  : '';
+                  : statementLink
+                    ? encodeURIComponent(`customer-portal.html?statement=${statementLink.year}-${String(statementLink.month).padStart(2, '0')}#statements`)
+                    : '';
                 window.location.href = returnTo ? 'login.html?return_to=' + returnTo : 'login.html';
                 return;
             }
@@ -1104,6 +1114,9 @@
                 // Show content
                 document.getElementById('loading').style.display = 'none';
                 document.getElementById('content').style.display = 'block';
+
+                // Monthly e-mail "View Full Statement" deep link: pre-select the month and start the download.
+                if (statementLink) openStatementFromLink(statementLink);
 
                 // Start the live-price refresher and idle-logout watchdog (skipped in admin preview).
                 startPriceTicker();
@@ -1978,7 +1991,38 @@
                 }).join('');
         }
 
-        async function downloadStatement() {
+        // Deliver a signed PDF URL. Interactive clicks open a new tab; the e-mail deep link runs
+        // without a user gesture (pop-ups would be blocked), so it navigates to the attachment
+        // form of the URL — the browser downloads the file and the portal stays loaded.
+        function deliverStatementPdf(url, filename, auto) {
+            if (auto) {
+                const u = new URL(url);
+                u.searchParams.set('download', filename);
+                window.location.assign(u.toString());
+                return;
+            }
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            a.target = '_blank';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
+        function openStatementFromLink({ year, month }) {
+            const yearSelect = document.getElementById('statementYear');
+            const monthSelect = document.getElementById('statementMonth');
+            if (!yearSelect.querySelector(`option[value="${year}"]`)) return;
+            yearSelect.value = String(year);
+            yearSelect.dispatchEvent(new Event('change'));
+            if (!monthSelect.querySelector(`option[value="${month}"]`)) return;
+            monthSelect.value = String(month);
+            document.getElementById('statements')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            downloadStatement({ auto: true });
+        }
+
+        async function downloadStatement({ auto = false } = {}) {
             if (!customerData || !customerData.customer_id) {
                 showStatementStatus('Customer data not loaded', 'error');
                 return;
@@ -2023,13 +2067,7 @@
 
                     if (signedData?.signedUrl) {
                         showStatementStatus('Downloading pre-generated statement...', 'loading');
-                        const a = document.createElement('a');
-                        a.href = signedData.signedUrl;
-                        a.download = filename;
-                        a.target = '_blank';
-                        document.body.appendChild(a);
-                        a.click();
-                        document.body.removeChild(a);
+                        deliverStatementPdf(signedData.signedUrl, filename, auto);
                         showStatementStatus('Statement downloaded successfully!', 'success');
                         return;
                     }
@@ -2065,13 +2103,7 @@
                 }
 
                 // Download PDF from signed URL
-                const a = document.createElement('a');
-                a.href = result.downloadUrl;
-                a.download = result.filename || `BitWealth_Statement_${month}_${year}.pdf`;
-                a.target = '_blank'; // Open in new tab as fallback
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
+                deliverStatementPdf(result.downloadUrl, result.filename || `BitWealth_Statement_${month}_${year}.pdf`, auto);
 
                 showStatementStatus('Statement downloaded successfully!', 'success');
 
