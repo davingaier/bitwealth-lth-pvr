@@ -3,11 +3,31 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-12-04 (v0.6.226)
+**Last updated:** 2026-12-04 (v0.6.227)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.227 – Customer 999 third MSTRX purchase reconciled as a withdrawal (at order placement); `tools/valr_vault_probe.ps1`
+**Date:** 2026-12-04 · **Status:** ✅ Booked, balances re-rolled, benchmarks re-based, sweep alert resolved
+
+- **VALR facts (Vault-signed read):** two MARKET_SELLs 09:48/09:50 UTC, 8 fills, **14,330.56 USDPC → 17,214.90356766 USDT net**
+  (15.50736984 fee netted; orders `01a24074-6f07…`, `01a24075-f1d4…`); then **LIMIT_BUY 286.915 MSTRX @ 60 USDT GTC**
+  (`01a24076-9017-717e-affe-f37d72b7fca7`, 09:50Z) — 17,214.90 USDT reserved, 0.0087 available. Unlike 6 and 20 Nov the
+  purchase had **not** filled; per Davin's instruction the reserved cash is treated as withdrawn at placement.
+- **Ledger (`RECON 2026-12-04`, trade_date 12-04):** `convert` −14,330.56 USDPC / +17,214.90356766 USDT; `withdrawal`
+  −17,214.90 USDT (note says: reverse if the order is cancelled unfilled). `ef_post_ledger_and_balances {12-04,12-04}` →
+  USDT 0.00746 (VALR avail 0.00868), USDPC 12,541.3088 (VALR 12,541.3135) — dust < 0.01, no adjustment. NAV $32,547 →
+  **$15,190**. `carry_forward_daily_balances()` re-based Std DCA ($29,599 → $10,265) / HODL pro-rata as on 20 Nov. The
+  hourly sweep's USDPC-mismatch warn (10:00Z) resolved; it compares USDT on `available`, so the reserved balance will
+  not re-trigger it. MSTRX now 85.2039304 held, +286.915 pending — untracked.
+- **Tooling:** `tools/valr_vault_probe.ps1 -CustomerId N -Action balances|open|history|tx|raw` — read-only VALR calls signed
+  by `lth_pvr.valr_sign` (Vault) via PostgREST, so it works after key rotations where `tools/valr_probe.ps1` (local `.env`
+  HMAC) 401s. Run under `tools/with-secrets.ps1 pwsh -File …`; Infisical exposes the secret key as
+  `SUPABASE_SERVICE_ROLE_KEY`. Gotcha: PostgREST rejects `sb_secret_*` keys with "Forbidden use of secret API key in
+  browser" unless a non-browser `User-Agent` is sent. Open-orders/table output needs `-Action raw` + `ConvertFrom-Json`
+  in pwsh (Format-Table on a single-element array renders empty).
 
 ### v0.6.226 – Alert sweep: cron `net.http_post` 30 s timeouts, RB fetch 00:50, API-key-expiry reminder cron repaired
 **Date:** 2026-12-04 · **Status:** ✅ Applied; 5 open alerts resolved with notes
