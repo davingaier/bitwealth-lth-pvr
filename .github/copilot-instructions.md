@@ -17,12 +17,13 @@ The system runs a **6-step sequential pipeline** every trading day. As of
 (RB)** bands by default. The legacy CryptoQuant (CI) band data is frozen and
 retained only for historical back-test reproducibility.
 
-1. **RB Bands Fetch** (`ef_fetch_rb_bands`) - 00:05 UTC
+1. **RB Bands Fetch** (`ef_fetch_rb_bands`) - 00:50 UTC (RB publishes the previous day between ~00:30 and ~01:00 UTC; moved from 00:05 → 00:32 → 00:50)
    - Fetches on-chain LTH PVR inputs from Research Bitcoin API and computes bands locally (hybrid CI-seeded constants + Welford online std-dev)
    - Stored in `lth_pvr.rb_bands_daily`
    - Token managed in `lth_pvr.rb_api_token`, renewed daily at 00:03 UTC by `ef_renew_rb_token`
-   - **Guard mechanism:** `lth_pvr.ensure_rb_bands_today()` runs every 30 min to retry if missing
+   - **Guard mechanism:** `lth_pvr.ensure_rb_bands_today()` runs every 30 min to retry if missing (skips before 00:45 UTC)
    - **Pipeline chain:** On success, fires `ef_resume_pipeline` so steps 2-6 run immediately
+   - **Cron HTTP calls:** every direct `net.http_post` cron must pass `timeout_milliseconds := 30000` — the 5 s pg_net default dies on DNS retries during the :00/:30 bursts (2026-12-04)
 
 2. **Generate Decisions** (`ef_generate_decisions`) - 00:10 UTC (morning cron) or chained from step 1
    - Compares BTC price to RB bands to determine buy/sell/hold

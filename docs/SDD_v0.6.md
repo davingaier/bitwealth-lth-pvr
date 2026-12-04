@@ -3,11 +3,34 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-12-01 (v0.6.225)
+**Last updated:** 2026-12-04 (v0.6.226)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.226 – Alert sweep: cron `net.http_post` 30 s timeouts, RB fetch 00:50, API-key-expiry reminder cron repaired
+**Date:** 2026-12-04 · **Status:** ✅ Applied; 5 open alerts resolved with notes
+
+- **`pg_net_transport` warns (3 daily rows, 2–5/h).** Every failure sat at minute :00 or :30 — when 7–8 cron jobs call
+  `net.http_post` at once. A dropped UDP DNS packet costs the glibc resolver a 5 s retry, which equals pg_net's default
+  `timeout_milliseconds`, so the request died before it was sent (that slot's deposit scan / VALR sync / pipeline guard
+  / triage run silently skipped). `20261204_cron_http_post_timeout_30s.sql` adds `timeout_milliseconds := 30000` to all
+  29 direct-http_post jobs via `cron.alter_job` (all use named args, so the rewrite is mechanical) and to the RB guard.
+  Note: the watchdog's hourly 70-min window over-counts `occurrence_count` by ~15 % — cosmetic.
+- **`ef_fetch_rb_bands` "null/zero" warn (3×).** 21-day guard log: first attempt at 00:30/00:32 had data on 17 days, on
+  4 days (14, 15, 30 Nov, 2 Dec) the 01:00 guard retry succeeded; 01:00 never failed. `20261204_rb_fetch_0050_guard_0045.sql`:
+  primary `lthpvr_rb_fetch` 00:32 → **00:50**, `ensure_rb_bands_today()` skip-window < 00:25 → **< 00:45**. Trade window
+  opens 03:00, so no downstream effect.
+- **`ef_generate_statement` Browserless 429 (2×).** Self-inflicted on 1 Dec (four forced regenerations in parallel);
+  re-ran sequentially. Rule: regenerate statements one at a time.
+- **Found while reading the cron table — `ef_rotate_api_key_notifications_daily` had been dead twice over.** The job sent
+  `Authorization: Bearer ` (empty) so it 401'd daily since the 5 Nov `requireOrgAdminAuto` hardening, and the function's
+  PostgREST embed `customer_details!inner` relied on a FK `exchange_accounts → customer_details` that does not exist
+  (the link is `public.customer_strategies.exchange_account_id`) so it would have 500'd anyway. Cron rewritten to the
+  Vault `service_jwt` pattern; function now joins `exchange_accounts → customer_strategies → customer_details` explicitly
+  and filters `account_model='api'`. Verified `{checked:3, warned:0}`. No reminder was missed — nearest key expiry is
+  143 days out (`api_key_warning_days_sent` all empty).
 
 ### v0.6.225 – Monthly statement e-mail: "View Full Statement" deep link; frozen-CI price in statements; `call_edge` dead for 19 days (Vault URL typo) + pg_net watchdog
 **Date:** 2026-12-01 · **Status:** ✅ Deployed; November PDFs regenerated in place; Vault secret corrected; watchdog live

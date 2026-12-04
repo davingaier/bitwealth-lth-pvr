@@ -48,26 +48,45 @@ Deno.serve(async (req: Request) => {
 
   try {
     // ── 1. Fetch all API model customers with an expiry date set ─────────────
-    const { data: accounts, error: fetchError } = await sb
+    // exchange_accounts has no FK to customer_details; the link is
+    // public.customer_strategies.exchange_account_id (one row per customer per strategy).
+    const { data: rawAccounts, error: fetchError } = await sb
       .from("exchange_accounts")
-      .select(`
-        exchange_account_id,
-        api_key_expires_at,
-        api_key_label,
-        api_key_warning_days_sent,
-        customer_details!inner (
-          customer_id,
-          first_names,
-          last_name,
-          email,
-          account_model
-        )
-      `)
-      .eq("customer_details.account_model", "api")
+      .select("exchange_account_id, api_key_expires_at, api_key_label, api_key_warning_days_sent, status")
+      .eq("org_id", ORG_ID)
       .not("api_key_expires_at", "is", null);
-
     if (fetchError) throw new Error(`Fetch error: ${fetchError.message}`);
-    if (!accounts || accounts.length === 0) {
+
+    const accountIds = (rawAccounts ?? []).map((a) => a.exchange_account_id);
+    const { data: links, error: linkError } = accountIds.length
+      ? await sb
+          .from("customer_strategies")
+          .select("exchange_account_id, customer_id, status")
+          .in("exchange_account_id", accountIds)
+      : { data: [], error: null };
+    if (linkError) throw new Error(`Fetch error (customer_strategies): ${linkError.message}`);
+
+    const customerIds = [...new Set((links ?? []).map((l) => l.customer_id))];
+    const { data: customersRaw, error: custError } = customerIds.length
+      ? await sb
+          .from("customer_details")
+          .select("customer_id, first_names, last_name, email, account_model")
+          .in("customer_id", customerIds)
+          .eq("account_model", "api")
+      : { data: [], error: null };
+    if (custError) throw new Error(`Fetch error (customer_details): ${custError.message}`);
+    const customerById = new Map((customersRaw ?? []).map((c) => [c.customer_id, c]));
+
+    // Only own-key (API model) customers get expiry mail; one account can back several strategy rows → dedupe.
+    const accounts = (rawAccounts ?? []).flatMap((a) => {
+      const custIds = [...new Set((links ?? []).filter((l) => l.exchange_account_id === a.exchange_account_id).map((l) => l.customer_id))];
+      return custIds
+        .map((cid) => customerById.get(cid))
+        .filter((c): c is NonNullable<typeof c> => !!c)
+        .map((c) => ({ ...a, customer_details: c }));
+    });
+
+    if (accounts.length === 0) {
       return json({ success: true, message: "No API model accounts with expiry dates", ...results });
     }
 
