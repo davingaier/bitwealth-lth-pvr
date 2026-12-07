@@ -226,6 +226,8 @@ export interface SthCbSimResult {
     signal: SthCbSignal;
     position: SthCbPosition;
     held_alloc: number;
+    /** Last closes up to and including `close_date`, oldest → newest (the panel derives next-close ROC flip levels). */
+    recent_closes: Array<{ date: string; px: number }>;
   };
 }
 
@@ -973,6 +975,7 @@ export function simulateSthCb(rows: SthCbSeriesRow[], p: SthCbSimParams, opts: S
       signal: finalSignal!,
       position: positionOf(state),
       held_alloc: finalHeldAlloc,
+      recent_closes: all.slice(Math.max(0, lastGi - 29), lastGi + 1).map((r) => ({ date: r.close_date, px: r.px })),
     },
   };
 }

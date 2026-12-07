@@ -6692,6 +6692,20 @@
           ? `0.0% to go · ${Math.abs(p.distance_pct * 100).toFixed(1)}% past level`
           : `${distTxt(p.distance_pct)} to go`;
         const i = snap.inputs || {};
+        // ROC flip levels: the price the NEXT close must reach for a ROC condition to be met (pure arithmetic on known closes).
+        const dShort = (iso) => { const d = new Date(iso + 'T00:00:00Z'); return isNaN(d) ? iso : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }); };
+        const nextClose = (() => { const d = new Date(snap.close_date + 'T00:00:00Z'); if (isNaN(d)) return 'next'; d.setUTCDate(d.getUTCDate() + 1); return dShort(d.toISOString().slice(0, 10)); })();
+        const flipTxt = (f) => {
+          const refTxt = f.threshold ? `${dShort(f.ref_date)} close ${usd(f.ref_px)} ${distTxt(f.threshold)}` : `= ${dShort(f.ref_date)} close`;
+          const state = f.met_if_flat
+            ? `<span style="color:#22c55e;">met if price holds (${Math.abs((f.distance_pct ?? 0) * 100).toFixed(1)}% ${f.dir === '≥' ? 'above' : 'below'})</span>`
+            : `<span style="color:${Math.abs(f.distance_pct ?? 1) < 0.03 ? '#f59e0b' : 'var(--muted)'};">needs ${distTxt(f.distance_pct)}</span>`;
+          return `<span style="color:var(--muted);">flips at the ${nextClose} close:</span> price ${f.dir} <b>${usd(f.next_close_usd)}</b> <span style="color:var(--muted);">(${refTxt})</span> · ${state}`;
+        };
+        const zeroTxt = (f, len) => f ? `ROC(${len}d) turns + at ≥ <b style="color:var(--ink)">${usd(f.next_close_usd)}</b>` : '';
+        const zeroLine = (i.roc_zero || i.roc_cap_zero)
+          ? `<div style="color:var(--muted);font-size:.72rem;margin:-.35rem 0 .6rem;">At the ${nextClose} close: ${[zeroTxt(i.roc_zero, i.roc_len), zeroTxt(i.roc_cap_zero, i.roc_cap_len)].filter(Boolean).join(' · ')}</div>`
+          : '';
         const head = `
           <div style="display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;flex-wrap:wrap;">
             <strong style="font-size:.85rem;">Rules &amp; live distances</strong>
@@ -6704,7 +6718,7 @@
             ${i.cb_slope_days ? `<span>CB slope ${i.cb_slope_days}d <b style="color:var(--ink)">${distTxt(i.cb_slope)}</b></span>` : '<span></span>'}
             ${i.bands?.m050 ? `<span>LTH −0.5σ <b style="color:var(--ink)">${usd(i.bands.m050)}</b></span>` : ''}${i.bands?.p050 ? `<span>LTH +0.5σ <b style="color:var(--ink)">${usd(i.bands.p050)}</b></span>` : ''}
             ${i.bands?.p250 ? `<span>LTH +2.5σ <b style="color:var(--ink)">${usd(i.bands.p250)}</b></span>` : ''}${i.last_buy_px ? `<span>Last buy <b style="color:var(--ink)">${usd(i.last_buy_px)}</b></span>` : i.last_exit_px ? `<span>Last exit <b style="color:var(--ink)">${usd(i.last_exit_px)}</b></span>` : ''}
-          </div>`;
+                      </div>${zeroLine}`;
         const body = rules.map(r => {
           const [label, color, bg] = STATUS[r.status] || STATUS.watch;
           const dim = r.status === 'n/a';
@@ -6715,7 +6729,7 @@
             return `<div style="display:grid;grid-template-columns:auto 1fr;gap:.35rem;align-items:start;padding:.15rem 0;border-top:1px dashed rgba(255,255,255,.06);">
               <span style="color:${dc};" title="${ok ? 'condition met' : bad ? 'condition not met' : 'not evaluable'}">${dot}</span>
               <span><span style="color:var(--muted);">${p.gate ? 'gate · ' : ''}${esc(p.label)}</span><br>
-                <span>${esc(p.threshold)}</span> <span style="color:var(--muted);">→ live</span> <b>${esc(p.live)}</b>${p.distance_pct != null ? ` <span style="color:${p.met === true ? '#22c55e' : Math.abs(p.distance_pct) < 0.03 ? '#f59e0b' : 'var(--muted)'};">(${toGoTxt(p)})</span>` : ''}</span>
+                <span>${esc(p.threshold)}</span> <span style="color:var(--muted);">→ live</span> <b>${esc(p.live)}</b>${p.distance_pct != null ? ` <span style="color:${p.met === true ? '#22c55e' : Math.abs(p.distance_pct) < 0.03 ? '#f59e0b' : 'var(--muted)'};">                (${toGoTxt(p)})</span>` : ''}${p.roc_flip ? `<br>${flipTxt(p.roc_flip)}` : ''}</span>
             </div>`;
           }).join('');
           return `<details ${dim ? '' : 'open'} style="margin:.35rem 0;border:1px solid var(--border);border-radius:6px;background:${dim ? 'transparent' : bg};opacity:${dim ? .6 : 1};">
@@ -6730,7 +6744,7 @@
             </div>
           </details>`;
         }).join('');
-        rulesEl.innerHTML = head + body + `<div style="color:var(--muted);font-size:.68rem;margin-top:.4rem;">● = condition met · ○ = not met · "to go" = BTC price move still needed to reach that level (0.0% once met; "past level" = how far through it price is). Gates must all be met for the trigger to execute. Rules marked "not applicable now" belong to the opposite position state.</div>`;
+        rulesEl.innerHTML = head + body + `<div style="color:var(--muted);font-size:.68rem;margin-top:.4rem;">● = condition met · ○ = not met · "to go" = BTC price move still needed to reach that level (0.0% once met; "past level" = how far through it price is). "Flips at the … close" = the price the next daily close must reach for that ROC condition to be met. Gates must all be met for the trigger to execute. Rules marked "not applicable now" belong to the opposite position state.</div>`;
       }
 
       async function loadSeries(key) {

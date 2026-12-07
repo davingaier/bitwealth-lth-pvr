@@ -17,5 +17,8 @@ for (const r of snap.rules) {
   const d = r.distance_pct == null ? "" : ` · ${(r.distance_pct * 100).toFixed(1)}% away`;
   console.log(`\n[${r.id}] ${r.name}  (${r.kind}) — ${r.status.toUpperCase()}${d}${r.status_note ? " — " + r.status_note : ""}`);
   console.log(`    ${r.description}`);
-  for (const p of r.params) console.log(`    ${p.gate ? "gate " : "trig "} ${p.label}: ${p.threshold}  | live ${p.live}  | ${p.met == null ? "?" : p.met ? "MET" : "not met"}${p.distance_pct == null ? "" : ` (${(p.distance_pct * 100).toFixed(1)}%)`}`);
+  for (const p of r.params) {
+    console.log(`    ${p.gate ? "gate " : "trig "} ${p.label}: ${p.threshold}  | live ${p.live}  | ${p.met == null ? "?" : p.met ? "MET" : "not met"}${p.distance_pct == null ? "" : ` (${(p.distance_pct * 100).toFixed(1)}%)`}`);
+    if (p.roc_flip) console.log(`           ↳ next close ${p.roc_flip.dir} $${Math.round(p.roc_flip.next_close_usd).toLocaleString("en-US")} (vs ${p.roc_flip.ref_date} close $${Math.round(p.roc_flip.ref_px).toLocaleString("en-US")}) — ${p.roc_flip.met_if_flat ? "met if price holds" : `needs ${((p.roc_flip.distance_pct ?? 0) * 100).toFixed(1)}%`}`);
+  }
 }

@@ -3,14 +3,34 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-12-07 (v0.6.228)
+**Last updated:** 2026-12-07 (v0.6.229)
 
 ---
 
 ## 0. Change Log
 
+### v0.6.229 – Rules panel: next-close price at which each ROC condition flips
+**Date:** 2026-12-07 · **Status:** ✅ Deployed (`ef_sth_cb_tracker` v49, `ef_sth_cb_bt_execute` v53), tracker rebuilt `{chain:false}`; decisions unchanged
+
+Davin: show the price where the ROC turns positive/negative. ROC(len) at the next close = nextClose ÷ close[len−1 days
+before the latest close] − 1, so every ROC condition has an exact price for tomorrow's close:
+`level = ref_close × (1 + threshold)`. `sth_cb_simulator.ts` `final.recent_closes` (last 30 closes) →
+`buildRulesSnapshot(... recent_closes)` → `RuleParam.roc_flip {len, dir, threshold, next_close_usd, ref_date, ref_px,
+met_if_flat, distance_pct}` on the R1/R14 capitulation confirmation (≥), R8 re-entry ROC (≥), the momentum gate and
+R15 rung gate (≤); `inputs.roc_zero` / `roc_cap_zero` = zero-crossings. Admin UI (`renderRules`): each ROC row gains
+"flips at the 7 Dec close: price ≥ **$45,500** (= 4 Dec close) · met if price holds (2.0% above)" and the header a line
+"At the 7 Dec close: ROC(2d) turns + at ≥ $43,079 · ROC(3d) turns + at ≥ $45,500". Report-only — arithmetic on closes the
+engine already used; `null` (row hidden) when history is unavailable. `rules_now.ts` prints the same. Verified on the
+6 Dec row: R1 `roc_flip.next_close_usd = 45500`, signal still `R1 waiting (ROC)`; 62 unit tests pass; v2.2 baseline
+identical ($3,886,027 / 66 trades to 12-06). The deployed engine now also carries the inert idea-20 flag (v0.6.228).
+
+**Deploy slip, corrected.** `ef_sth_cb_bt_execute` was first pushed with `--no-verify-jwt` although
+`tools/edge_function_jwt_flags.json` says `true`; redeployed with verification ~20 s later (v52 → v53). Audit of all 91
+live functions vs the flags file: 0 mismatches afterwards (`debug_valr_txns` is live but not in the flags file — legacy,
+verify_jwt on). Rule: single-function deploys must read the flag first — or use `tools\redeploy_all_functions.ps1`.
+
 ### v0.6.228 – STH_CB idea 20 "deep-value override" (buy at LTH −1σ without ROC confirmation) tested — not adopted; `score_cands.ts`
-**Date:** 2026-12-07 · **Status:** 🧪 Lab only — engine flag added inert, nothing deployed, v2.2 unchanged (decision with Davin)
+**Date:** 2026-12-07 · **Status:** 🧪 Lab only — engine flag added inert (shipped inert with v0.6.229), v2.2 unchanged (decision with Davin)
 
 **Trigger.** 3–5 Dec 2026 flush: $58.9k → $52.9k → $45.5k → $43,079 (64 % of STH CB; LTH −1σ $44,968). v2.2 in cash on
 "R1 waiting (ROC)" (ROC(3) −11 / −23 / −27 %). Davin: if price closes below −1σ before R1/R14 fire, go 100 % BTC next

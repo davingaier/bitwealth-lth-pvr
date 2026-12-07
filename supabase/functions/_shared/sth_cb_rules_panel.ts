@@ -38,6 +38,27 @@ export interface RuleParam {
   level_usd?: number | null;
   /** true when this parameter is a gate (secondary condition), false when it is the trigger */
   gate: boolean;
+  /** ROC conditions only: the price the NEXT close must reach for this condition to be met (null = history unavailable) */
+  roc_flip?: RocFlip | null;
+}
+
+/**
+ * ROC(len) at the next close = nextClose / close[len−1 days before the latest close] − 1, so the condition
+ * "ROC dir threshold" becomes "nextClose dir ref_px × (1 + threshold)". Pure arithmetic on closes already known.
+ */
+export interface RocFlip {
+  len: number;
+  dir: "≥" | "≤";
+  threshold: number;
+  /** Price the next close must be at/above (≥) or at/below (≤) */
+  next_close_usd: number;
+  /** The close the next ROC will be measured against */
+  ref_date: string;
+  ref_px: number;
+  /** Would the condition be met if the next close equalled the latest close? */
+  met_if_flat: boolean;
+  /** Signed % move from the latest close to `next_close_usd` */
+  distance_pct: number | null;
 }
 
 export interface RuleCard {
@@ -64,6 +85,8 @@ export interface RulesSnapshot {
     px: number; cb: number; ratio: number;
     roc: number; roc_len: number;
     roc_cap: number | null; roc_cap_len: number | null;
+    /** Next-close price at which each ROC crosses zero (turns positive at/above it) */
+    roc_zero: RocFlip | null; roc_cap_zero: RocFlip | null;
     cb_slope: number | null; cb_slope_days: number | null;
     hold_days: number; peak_px: number | null; last_buy_px: number | null; last_exit_px: number | null;
     scaled_alloc: number | null; post_sell_peak: number | null; dip_rebuys: number; lth_tier_level: number;
@@ -83,9 +106,18 @@ export function buildRulesSnapshot(
   config: SthCbConfig,
   state: SthCbState,
   signal: SthCbSignal,
-  inp: { close_date: string; px: number; cb: number; roc: number; extra: SthCbExtraInputs; position: SthCbPosition; held_alloc: number },
+  inp: { close_date: string; px: number; cb: number; roc: number; extra: SthCbExtraInputs; position: SthCbPosition; held_alloc: number; recent_closes?: Array<{ date: string; px: number }> },
 ): RulesSnapshot {
   const { px, cb, roc, extra, position } = inp;
+  // Next-close flip level for a ROC condition. closes[n−1] is the latest close, so the next close's ROC(len)
+  // is measured against closes[n−len].
+  const closes = inp.recent_closes ?? [];
+  const rocFlip = (len: number, threshold: number, dir: "≥" | "≤"): RocFlip | null => {
+    const ref = closes[closes.length - Math.trunc(len)];
+    if (!ref || !(ref.px > 0) || closes.at(-1)?.date !== inp.close_date) return null;
+    const level = ref.px * (1 + threshold);
+    return { len: Math.trunc(len), dir, threshold, next_close_usd: level, ref_date: ref.date, ref_px: ref.px, met_if_flat: dir === "≥" ? px >= level : px <= level, distance_pct: dist(level, px) };
+  };
   const ratio = cb > 0 ? px / cb : NaN;
   const inMarket = position !== "cash";
   const bands: Record<string, number | null> = {};
@@ -126,6 +158,7 @@ export function buildRulesSnapshot(
   const momoGateParam = (): RuleParam => ({
     key: "momo", label: `Momentum gate · ROC(${rocLen}d)`, gate: true,
     threshold: `≤ ${spct(config.momoThreshold)}`, live: spct(roc), distance_pct: null, met: momoOk,
+    roc_flip: rocFlip(rocLen, config.momoThreshold, "≤"),
   });
   const minHoldParam = (): RuleParam => ({
     key: "minHold", label: "Minimum hold", gate: true,
@@ -149,6 +182,7 @@ export function buildRulesSnapshot(
       params.push({
         key: "capBuyRoc", label: `Capitulation confirmation · ROC(${rocCapLen ?? rocLen}d)`, gate: true,
         threshold: `≥ ${spct(config.capBuyRocThreshold)} (price has stopped falling)`, live: spct(rocCap), distance_pct: null, met: rocOk,
+        roc_flip: rocFlip(rocCapLen ?? rocLen, config.capBuyRocThreshold, "≥"),
       });
     }
     const status: RuleStatus = !applies ? "n/a" : fired("R1") ? "fired" : (waitingOn("R1") || (priceMet && !rocOk)) ? "deferred" : "watch";
@@ -169,7 +203,7 @@ export function buildRulesSnapshot(
         status: st, distance_pct: lvl != null ? dist(lvl, px) : null,
         params: [
           { key: "capBuyAtLthSigma", label: `LTH PVR ${sigmaLabel(config.capBuyAtLthSigma)} band`, gate: false, threshold: lvl != null ? `price ≤ ${usd(lvl)}` : "band unavailable", live: usd(px), distance_pct: lvl != null ? dist(lvl, px) : null, met: lvl != null ? met : null, level_usd: lvl },
-          ...(typeof config.capBuyRocThreshold === "number" ? [{ key: "capBuyRoc", label: `Capitulation confirmation · ROC(${rocCapLen ?? rocLen}d)`, gate: true, threshold: `≥ ${spct(config.capBuyRocThreshold)}`, live: spct(rocCap), distance_pct: null, met: rocOk }] : []),
+          ...(typeof config.capBuyRocThreshold === "number" ? [{ key: "capBuyRoc", label: `Capitulation confirmation · ROC(${rocCapLen ?? rocLen}d)`, gate: true, threshold: `≥ ${spct(config.capBuyRocThreshold)}`, live: spct(rocCap), distance_pct: null, met: rocOk, roc_flip: rocFlip(rocCapLen ?? rocLen, config.capBuyRocThreshold, "≥") }] : []),
         ],
         status_note: st === "deferred" ? "below the band but ROC still negative" : st === "n/a" ? "entry rule — not evaluated while in the market" : "",
       });
@@ -213,7 +247,7 @@ export function buildRulesSnapshot(
         description: `While re-entry is armed (after a trend exit), go all-in as soon as the ${rocLen}-day rate of change is at least ${spct(config.reentryRocThreshold)} and price is at or above ${pct(floor)} of the STH cost basis.`,
         status: st8, distance_pct: floorMet ? null : dist(cb * floor, px),
         params: [
-          { key: "reentryRocThreshold", label: `ROC(${rocLen}d)`, gate: false, threshold: `≥ ${spct(config.reentryRocThreshold)}`, live: spct(roc), distance_pct: null, met: rocMet },
+          { key: "reentryRocThreshold", label: `ROC(${rocLen}d)`, gate: false, threshold: `≥ ${spct(config.reentryRocThreshold)}`, live: spct(roc), distance_pct: null, met: rocMet, roc_flip: rocFlip(rocLen, config.reentryRocThreshold, "≥") },
           { key: "trendReentryRatio", label: "Price floor vs STH CB", gate: true, threshold: `≥ ${pct(floor)} of STH CB (${usd(cb * floor)})`, live: pct(ratio), distance_pct: dist(cb * floor, px), met: floorMet, level_usd: cb * floor },
           ...blockParams,
         ],
@@ -322,7 +356,7 @@ export function buildRulesSnapshot(
     const params: RuleParam[] = [
       { key: "lthSellTiers", label: `Next rung · ${labelOf(next)} → ${Math.round(next.alloc * 100)}% BTC`, gate: false, threshold: nextLvl != null ? `price ≥ ${usd(nextLvl)}` : "band unavailable", live: usd(px), distance_pct: nextLvl != null ? dist(nextLvl, px) : null, met: nextLvl != null ? priceMet : null, level_usd: nextLvl },
     ];
-    if (gateOn) params.push({ key: "lthSellMomoGate", label: `Momentum gate · ROC(${rocLen}d)`, gate: true, threshold: `≤ ${spct(rungThr)}`, live: spct(roc), distance_pct: null, met: gateOk });
+    if (gateOn) params.push({ key: "lthSellMomoGate", label: `Momentum gate · ROC(${rocLen}d)`, gate: true, threshold: `≤ ${spct(rungThr)}`, live: spct(roc), distance_pct: null, met: gateOk, roc_flip: rocFlip(rocLen, rungThr, "≤") });
     if (typeof config.sliceAboveLastBuyPct === "number" && next.alloc > 0) params.push({ key: "sliceAboveLastBuyPct", label: "No-loss slice · price vs last buy", gate: true, threshold: state.lastBuyPx ? `≥ ${usd(state.lastBuyPx * (1 + config.sliceAboveLastBuyPct))}` : "no buy recorded", live: usd(px), distance_pct: state.lastBuyPx ? dist(state.lastBuyPx * (1 + config.sliceAboveLastBuyPct), px) : null, met: sliceGainOk });
     if (config.scaleCooldownDays) params.push({ key: "scaleCooldownDays", label: "Cooldown since last slice / re-buy", gate: true, threshold: `≥ ${config.scaleCooldownDays} days`, live: `${Math.min(state.sinceScaleEvent ?? 9999, 9999)} days`, distance_pct: null, met: cooldownOk });
     card({
@@ -388,6 +422,7 @@ export function buildRulesSnapshot(
     inputs: {
       px, cb, ratio, roc, roc_len: rocLen,
       roc_cap: rocCapLen ? rocCap : null, roc_cap_len: rocCapLen,
+      roc_zero: rocFlip(rocLen, 0, "≥"), roc_cap_zero: rocCapLen ? rocFlip(rocCapLen, 0, "≥") : null,
       cb_slope: cbSlope, cb_slope_days: config.cbSlopeDays ? Math.trunc(config.cbSlopeDays) : null,
       hold_days: holdDays, peak_px: state.peakPx ?? null, last_buy_px: state.lastBuyPx ?? null, last_exit_px: state.lastExitPx ?? null,
       scaled_alloc: typeof state.scaledAlloc === "number" ? state.scaledAlloc : null, post_sell_peak: state.postSellPeak ?? null,

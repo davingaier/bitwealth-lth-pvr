@@ -109,6 +109,7 @@ Deno.serve(async (req) => {
         const f = sim.final;
         rows[rows.length - 1].rules_snapshot = buildRulesSnapshot(params.config, f.state, f.signal, {
           close_date: f.close_date, px: f.px, cb: f.cb, roc: f.roc, extra: f.extra, position: f.position, held_alloc: f.held_alloc,
+          recent_closes: f.recent_closes,
         });
       } catch (e) {
         console.error("rules_snapshot failed", cfg.tracker_key, String((e as Error)?.message ?? e));
