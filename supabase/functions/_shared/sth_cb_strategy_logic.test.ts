@@ -342,6 +342,27 @@ Deno.test("Idea 14: a gated LTH-band touch is labelled R14 waiting, not R1 (2026
   assertEquals(buy.rule, "R14 Capitulation buy (LTH m050)");
 });
 
+Deno.test("Idea 20: a close at/below the deep LTH band buys from cash without the ROC confirmation", () => {
+  const base: SthCbConfig = { ...NO_MOMO, capBuyRocThreshold: 0, capBuyAtLthSigma: -0.5 };
+  const bands = { m050: 84_000, m100: 66_000 };
+  // unset → rule does not exist: 65 % of CB, below both bands, ROC negative → still waiting
+  assertEquals(decideSthCb(65_000, CB, -0.2, CASH, base, { bands }).rule, "R1 waiting (ROC)");
+  const deep: SthCbConfig = { ...base, capBuyDeepLthSigma: -1 };
+  const buy = decideSthCb(65_000, CB, -0.2, CASH, deep, { bands });
+  assertEquals(buy.inMarket, true);
+  assertEquals(buy.position, "cap_hold");
+  assertEquals(buy.rule, "R20 Capitulation buy (deep LTH m100)");
+  // above the deep band the normal confirmation still applies
+  assertEquals(decideSthCb(67_000, CB, -0.2, CASH, deep, { bands }).rule, "R1 waiting (ROC)");
+  // a confirmed close is labelled by the rule that needed no waiver
+  assertEquals(decideSthCb(65_000, CB, 0.01, CASH, deep, { bands }).rule, "R1 Capitulation buy");
+  // optional floor: free-fall (ROC −20 %) blocked, mild decline (−3 %) bought; rocDeep overrides when a length is set
+  const floored: SthCbConfig = { ...deep, capBuyDeepRocThreshold: -0.05 };
+  assertEquals(decideSthCb(65_000, CB, -0.2, CASH, floored, { bands }).inMarket, false);
+  assertEquals(decideSthCb(65_000, CB, -0.03, CASH, floored, { bands }).rule, "R20 Capitulation buy (deep LTH m100)");
+  assertEquals(decideSthCb(65_000, CB, -0.03, CASH, { ...floored, capBuyDeepRocLength: 1 }, { bands, rocDeep: -0.08 }).inMarket, false);
+});
+
 Deno.test("Idea 19: capBuyRocLength gates R1 on extra.rocCap instead of the fast ROC", () => {
   const cfg: SthCbConfig = { ...NO_MOMO, capBuyRocThreshold: 0, capBuyRocLength: 4 };
   const wait = decideSthCb(65_000, CB, +0.05, CASH, cfg, { rocCap: -0.02 }); // fast ROC up, slow ROC still down → wait

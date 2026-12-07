@@ -124,6 +124,18 @@ export interface SthCbConfig {
    */
   capBuyTouchAlloc?: number;
 
+  // ── Idea 20 (2026-12-07): deep-value override (needs `extra.bands`) ────────
+  /**
+   * While in cash, a close ≤ the LTH PVR band at this sigma (e.g. −1) buys immediately: the capitulation ROC
+   * confirmation (idea 11) is waived, so a flush that keeps falling through R1 / R14 is bought without waiting
+   * for the bounce. Opt-in; unset = the rule does not exist.
+   */
+  capBuyDeepLthSigma?: number;
+  /** Optional ROC gate for the deep-value buy only (ROC ≥ this, e.g. −0.05 = "not in free-fall"). Unset = ungated. */
+  capBuyDeepRocThreshold?: number;
+  /** ROC look-back for that gate (needs `extra.rocDeep`; default = the capitulation ROC). */
+  capBuyDeepRocLength?: number;
+
   // ── Idea 12: trailing stop on trend holds (needs `extra.peakRatio`) ───────
   /** Exit a trend hold when price has fallen this fraction from its peak since entry (e.g. 0.25). */
   trailingStopPct?: number;
@@ -234,6 +246,8 @@ export interface SthCbExtraInputs {
   rocExit?: number;
   /** ROC over `capBuyRocLength` days (idea 19) */
   rocCap?: number;
+  /** ROC over `capBuyDeepRocLength` days (idea 20) */
+  rocDeep?: number;
   /** STH cost basis slope over `cbSlopeDays` (cb[t] / cb[t-N] − 1) (idea 3) */
   cbSlope?: number;
   /** LTH PVR band price levels keyed p050|p100|p150|p200|p250 (ideas 4, 10) */
@@ -436,6 +450,10 @@ export function decideSthCb(
   const lthCapKey = typeof config.capBuyAtLthSigma === "number" ? sigmaKey(config.capBuyAtLthSigma) : null;
   const lthCapLevel = lthCapKey ? Number(extra.bands?.[lthCapKey]) : NaN;
   const lthCapHit = fin(lthCapLevel) && lthCapLevel > 0 && px <= lthCapLevel;
+  // Idea 20: deeper LTH PVR band where the capitulation ROC confirmation is waived
+  const deepKey = typeof config.capBuyDeepLthSigma === "number" ? sigmaKey(config.capBuyDeepLthSigma) : null;
+  const deepLevel = deepKey ? Number(extra.bands?.[deepKey]) : NaN;
+  const deepZone = fin(deepLevel) && deepLevel > 0 && px <= deepLevel;
 
   // Momentum gate: exits use the slower ROC when exitRocLength is configured and supplied
   const useExitRoc = !!config.exitRocLength && fin(extra.rocExit);
@@ -502,7 +520,13 @@ export function decideSthCb(
     }
     // idea 19: the capitulation gate may use its own (slower) ROC length
     const rocCap = !!config.capBuyRocLength && fin(extra.rocCap) ? Number(extra.rocCap) : roc;
-    const rocOk = typeof config.capBuyRocThreshold !== "number" || rocCap >= config.capBuyRocThreshold; // idea 11
+    const rocConfirmed = typeof config.capBuyRocThreshold !== "number" || rocCap >= config.capBuyRocThreshold; // idea 11
+    // idea 20: from cash, a close at/below the deep band buys without the confirmation (optionally behind its own ROC floor)
+    const rocDeep = !!config.capBuyDeepRocLength && fin(extra.rocDeep) ? Number(extra.rocDeep) : rocCap;
+    const viaDeep = deepZone && !rocConfirmed && !s.capLatch && !s.trendLatch
+      && (typeof config.capBuyDeepRocThreshold !== "number" || rocDeep >= config.capBuyDeepRocThreshold);
+    if (viaDeep && hit === 0) hit = 1;
+    const rocOk = rocConfirmed || viaDeep;
     if (hit > (s.capTierLevel ?? 0) && rocOk) {
       const first = !s.capLatch;
       if (first) markEntry();
@@ -516,8 +540,9 @@ export function decideSthCb(
       s.capArmDaysLeft = 0;
       s.capArmTier = 0;
       s.capTouchAlloc = undefined;
-      rule = viaLth ? `R14 Capitulation buy (LTH ${lthCapKey})` : armed ? (first ? "R17 Capitulation buy (armed)" : `R17 Capitulation tier ${hit} (armed)`) : first ? "R1 Capitulation buy" : `R1 Capitulation tier ${hit}`;
-      note = viaLth ? `price ${px.toFixed(0)} ≤ LTH PVR ${lthCapKey} ${lthCapLevel.toFixed(0)}`
+      rule = viaDeep ? `R20 Capitulation buy (deep LTH ${deepKey})` : viaLth ? `R14 Capitulation buy (LTH ${lthCapKey})` : armed ? (first ? "R17 Capitulation buy (armed)" : `R17 Capitulation tier ${hit} (armed)`) : first ? "R1 Capitulation buy" : `R1 Capitulation tier ${hit}`;
+      note = viaDeep ? `price ${px.toFixed(0)} ≤ LTH PVR ${deepKey} ${deepLevel.toFixed(0)} — ROC confirmation waived (ROC ${(rocCap * 100).toFixed(1)}%)`
+        : viaLth ? `price ${px.toFixed(0)} ≤ LTH PVR ${lthCapKey} ${lthCapLevel.toFixed(0)}`
         : armed ? `armed at ≤ ${pct(cTiers[hit - 1].ratio)} of STH CB; ROC ${(rocCap * 100).toFixed(1)}% ≥ thr at ${pct(ratio)}`
         : `price ${pct(ratio)} ≤ ${pct(cTiers[hit - 1].ratio)} of STH CB`;
     } else if (hit > (s.capTierLevel ?? 0) && !rocOk && typeof config.capBuyTouchAlloc === "number" && config.capBuyTouchAlloc > 0 && config.capBuyTouchAlloc < 1) {

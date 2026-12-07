@@ -3,11 +3,44 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-12-04 (v0.6.227)
+**Last updated:** 2026-12-07 (v0.6.228)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.228 – STH_CB idea 20 "deep-value override" (buy at LTH −1σ without ROC confirmation) tested — not adopted; `score_cands.ts`
+**Date:** 2026-12-07 · **Status:** 🧪 Lab only — engine flag added inert, nothing deployed, v2.2 unchanged (decision with Davin)
+
+**Trigger.** 3–5 Dec 2026 flush: $58.9k → $52.9k → $45.5k → $43,079 (64 % of STH CB; LTH −1σ $44,968). v2.2 in cash on
+"R1 waiting (ROC)" (ROC(3) −11 / −23 / −27 %). Davin: if price closes below −1σ before R1/R14 fire, go 100 % BTC next
+day; also try other ROC parameters.
+
+**Engine (opt-in, inert when unset).** `SthCbConfig.capBuyDeepLthSigma` (+ optional `capBuyDeepRocThreshold`,
+`capBuyDeepRocLength` → `extra.rocDeep`): from cash, a close ≤ that LTH PVR band waives the idea-11 confirmation; fires as
+`R20 Capitulation buy (deep LTH m100)`. Simulator supplies `rocDeep`; keys added to `EXTRA_CONFIG_KEYS`. Unit test added
+(47/47). v2.2 unaffected (66 trades, $3,881,970 to 12-02). Not in the rules panel (same as the rejected R17/R18) — add an
+R20 entry there before ever enabling the flag in a `tracker_config`.
+
+**Result (UTC closes, $1k 2017→, full fees, signal-close fills; history to 2026-12-02 so the open episode is excluded).**
+- The rule's whole evidence base is three prior events (first close ≤ −1σ: Jan-2015, Nov-2018, Sep-2022). Each time price
+  stayed at/below the band for 98–251 days and fell a further **16–35 %** after the first touch.
+- **Ungated −1σ: −1.8 %** NAV, DD unchanged, worse from 7 of 10 start years (−8.7 % for 2019–22 starts). Two trades
+  differ since 2017: Nov-2018 $3,932 vs $4,265 (8 % cheaper), Nov-2022 FTX $18,547 vs $16,812 (10 % dearer). On legacy
+  next-day fills the same rule reads **+6.9 %** — the sign depends on the fill convention, i.e. noise.
+- Shallower bands / no confirmation: −0.75σ **−17 %**, −0.5σ **−50 %** (DD 53 %), no confirmation at all **−63 %**.
+- With a "not in free-fall" floor: ROC(3) ≥ −5 % → **+9.0 %**, 0 start years worse — but that is one trade (Nov-2018
+  $3,875), identical to v2.2 elsewhere, and it would not have fired on 5 Dec 2026.
+- R1/R14 confirmation grid (`capBuyRocLength` 2–5 × `capBuyRocThreshold` −2/0/+2 %): all 11 alternatives lose to live
+  3-day / 0 % (best 4-day / −2 %: −1.2 %, mixed by start year); the deep rule on top lowers each further in 2020→.
+- With data to 12-06 the ungated rule shows +5.6 % — purely the one-day mark on the open 5 Dec buy ($43,079 → $46,429).
+
+**Live read-across.** v2.2 buys on the first close with ROC(3) ≥ 0 while ≤ 75 % CB or ≤ LTH −0.5σ — for the 7 Dec close
+that means **≥ $45,500** (the 4 Dec close); what-if run confirms R1 at $45.6–47k, R14 at $48.4–50k, wait below $45.5k.
+
+**Tooling.** `tools/sth_cb_lab/score_cands.ts` (kept this time — the 27 Nov `_arm_grid.ts` throw-away was needed again);
+candidates in `data/cands_idea20_{A_level,B_deeproc,C_caproc}.json`; lab README section "Idea 20". Lab data refreshed to
+2026-12-06 (`fetch.ts` then `fetch_closes.ts`).
 
 ### v0.6.227 – Customer 999 third MSTRX purchase reconciled as a withdrawal (at order placement); `tools/valr_vault_probe.ps1`
 **Date:** 2026-12-04 · **Status:** ✅ Booked, balances re-rolled, benchmarks re-based, sweep alert resolved

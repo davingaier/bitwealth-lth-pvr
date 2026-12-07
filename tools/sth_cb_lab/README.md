@@ -32,6 +32,8 @@ minute and only send the winners to the Admin UI for the charts.
 | `run.ts` | Simulates **one** strategy configuration and prints a full report with every trade | Yes |
 | `optimize.ts` | Simulates **thousands** of configurations in parallel on all your CPU cores and ranks them | Yes |
 | `ladder_optimize.ts` | Searches the v2 scale-out ladder itself — which LTH PVR bands to sell at and how much (1-dp sizes) | Yes, when tuning the ladder |
+| `score_cands.ts` | Scores a list of candidate configs (`--file cands.json`, first = baseline): headline, walk-forward, **every start year**, 2015–19 vs 2020→ split, capitulation-buy tally | Yes — whenever an entry/exit rule idea is being judged |
+| `episodes.ts` | Per-episode capitulation entries (date, price, % of CB) for the same candidates file (`--pick 0,1`) | Yes, together with `score_cands.ts` |
 | `ideas.ts` | The lists of parameter values the optimizer tries for each refinement idea | Only edit if you want to change the ranges being tested |
 | `lab_core.ts` | Shared plumbing: reading `.env`, loading the cached data, scoring, CSV output | No |
 | `pool.ts` | The CPU-core worker pool shared by both optimizers | No |
@@ -588,6 +590,54 @@ better in every episode except an extra Feb-18 buy at $8.7k; the Jul-26 exit / A
 "capBuyRocLength":3}`; `HYBRID_V2_2`; Admin UI preset; data files, website hero/strip (50.9× · $3.87M · 131 % · 36 %),
 fact-sheet rule cards and fired lists, marketing chart regenerated. Published OOS strip unchanged (2.1× median — the
 honest number).
+
+### Idea 20 — "deep-value override": buy at the LTH −1σ band without the ROC confirmation (tested 2026-12-07, not adopted)
+
+**Why.** 3–5 Dec 2026: $58.9k → $52.9k → $45.5k → **$43,079** (64 % of CB, below LTH −1σ $44,968). v2.2 stayed in cash
+on "R1 waiting (ROC)" because ROC(3) was −11 % / −23 % / −27 %. Davin's idea: a close ≤ −1σ from cash buys the next
+day, no confirmation. Flags (opt-in, inert in v2.2): `capBuyDeepLthSigma`, optional floor `capBuyDeepRocThreshold` /
+`capBuyDeepRocLength`; fires as `R20 Capitulation buy (deep LTH m100)`. Scored with the new **`score_cands.ts`**
+(headline, WF, every start year, 2015–19 / 2020→ split, capitulation-buy tally) on UTC closes, $1k 2017→, full fees.
+
+**The evidence base is three events.** First close ≤ −1σ per cluster since 2014:
+
+| first close ≤ −1σ | close | ROC(3) | closes ≤ −1σ in cluster | low in next 90 d | +30 d | +180 d |
+|---|---|---|---|---|---|---|
+| 2015-01-03 | $281 | −12 % | 251 | $182 (**−35 %**, 11 d later) | −15 % | −9 % |
+| 2018-11-24 | $3,932 | −16 % | 126 | $3,212 (**−18 %**, 3 wk later) | +2 % | +100 % |
+| 2022-09-06 | $18,791 | −5 % | 98 | $15,781 (**−16 %**, 11 wk later) | +6 % | +19 % |
+| 2026-12-05 | $43,079 | −27 % | 1 so far | ? | ? | ? |
+
+Price stayed at/below the band for 3–8 months each time and fell a further 16–35 % after the first touch — there has
+never been a need to hurry. Entries that differ from v2.2 (in cash at the time): Mar/Jul/Aug-2015 ($280/$256/$227 vs
+$290/$260/$233), **Nov-2018 $3,932 vs $4,265 (8 % cheaper)**, **Nov-2022 FTX $18,547 vs $16,812 (10 % dearer)**,
+Dec-2026 $43,079 vs not yet.
+
+**History only (data to 2026-12-02, before this flush):**
+
+| candidate | NAV | Δ | DD | start years worse (of 10) | 2015–19 | 2020→ |
+|---|---|---|---|---|---|---|
+| v2.2 (live) | $3,881,970 | — | 36 % | — | 4.38× | 12.18× |
+| deep −1σ ungated (the idea) | $3,812,065 | −1.8 % | 36 % | 7 (−8.7 % for 2019–22 starts) | 5.02× | 11.12× |
+| same, legacy next-day fills | | **+6.9 %** | | | | |
+| deep −0.75σ ungated | $3,212,479 | −17.2 % | 38 % | 8 | 4.09× | 11.49× |
+| deep −0.5σ ungated (= R14 unconfirmed) | $1,939,476 | −50.0 % | 53 % | 8 | 3.48× | 8.07× |
+| no ROC confirmation at all | $1,432,460 | −63.1 % | 53 % | 8 | 3.56× | 5.82× |
+| deep −1σ with floor ROC(3) ≥ −5 % | $4,232,891 | +9.0 % | 36 % | 0 | 4.91× | 12.18× |
+
+The sign of the ungated result flips with the fill convention (two trades, one price each) — that is noise, not an
+edge. The floored variant's +9 % is **one trade** (Nov-2018 $3,875 vs $4,265); it equals v2.2 in every other episode
+and would *not* have fired on 5 Dec 2026 (ROC(3) −27 %). With data to 6 Dec the ungated rule shows +5.6 % — entirely
+the one-day mark on the open 5 Dec position ($43,079 → $46,429).
+
+**R1/R14 confirmation re-tuned** (`capBuyRocLength` 2/3/4/5 × `capBuyRocThreshold` −2/0/+2 %): all 11 alternatives
+lose to the live 3-day / 0 % (closest: 4-day / −2 % at −1.2 %, better for 2019–21 starts, worse for the other six;
+2-day anything −24…−58 % with DD 53 %). Adding the deep rule on top makes every one of them worse again in 2020→.
+
+**Reading.** The confirmation is what protects the strategy (removing it costs 50–63 %); waiving it only at −1σ is
+harmless on history but unproven — n = 2 trades since 2017, one each way. Recommendation: leave v2.2 unchanged.
+Re-run: `deno run -A tools/sth_cb_lab/score_cands.ts --series close --file tools/sth_cb_lab/data/cands_idea20_A_level.json`
+(`_B_deeproc`, `_C_caproc`), then `episodes.ts --file … --pick 0,1`.
 
 ### USDPC execution realism: staging band vs USDT floor vs accepting the delay (2026-11-07)
 
