@@ -5,7 +5,7 @@ import { getServiceKey } from "../_shared/supabaseKeys.ts";
 // 2) If a LIMIT order is older than 5 minutes OR price moved > 0.25%
 //    then cancel it and place a fallback MARKET order for the remaining qty.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
-import { getBalances, getOrderSummaryByCustomerOrderId, getOrderStatusByCustomerOrderId, getOrderStatusById, getOrderSummaryById, cancelOrderById, placeMarketOrder, getMarketPrice } from "./valrClient.ts";
+import { getBalances, getOrderSummaryByCustomerOrderId, getOrderStatusByCustomerOrderId, getOrderStatusById, getOrderSummaryById, cancelOrderById, placeMarketOrder, getFreshMarkPrice } from "./valrClient.ts";
 import type { ValrRequestCredentials } from "./valrClient.ts";
 import { logAlert } from "./alerting.ts";
 import { resolveCustomerCredentials, toRequestCredentials } from "../_shared/valrCredentials.ts";
@@ -341,15 +341,19 @@ Deno.serve(async (req: Request)=>{
           org_id
         );
       } else {
-        // (b) Price move condition
+        // (b) Price move condition — against VALR's MARK price, which tracks the global BTC price. Until 2026-12-08
+        // this compared the limit with the LAST TRADE, which on VALR's BTC/USDT is often minutes old: 11 of 34 limit
+        // orders were replaced by a MARKET order within 2–9 s although the market had not moved, and a real move
+        // could go unnoticed until the 5-minute timeout. No fresh mark → skip this pass (the timeout still applies).
         try {
-          marketPrice = await getMarketPrice(pair);
+          const mark = await getFreshMarkPrice(pair);
           const limitPrice = Number(o.price);
-          if (limitPrice > 0 && marketPrice > 0) {
-            const relMove = Math.abs(marketPrice - limitPrice) / limitPrice;
+          if (mark != null && limitPrice > 0) {
+            marketPrice = mark;
+            const relMove = Math.abs(mark - limitPrice) / limitPrice;
             if (relMove >= PRICE_MOVE_THRESHOLD) {
               shouldFallback = true;
-              console.log(`ef_poll_orders: order ${o.exchange_order_id} price moved ${(relMove * 100).toFixed(3)}% – converting to market`);
+              console.log(`ef_poll_orders: order ${o.exchange_order_id} mark price ${mark} is ${(relMove * 100).toFixed(3)}% from the limit ${limitPrice} – converting to market`);
             }
           }
         } catch (err) {

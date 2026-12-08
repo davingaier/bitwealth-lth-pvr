@@ -210,6 +210,24 @@ export async function getMarketPrice(pair: string) {
   return price;
 }
 
+// VALR mark price (public market summary; refreshed every few seconds). For BTC/USDT it tracks the global price
+// (~0.03 % of Binance on 2026-12-08), unlike lastTradedPrice, which on this pair is often minutes old.
+// Null when unavailable or older than `maxAgeMs`. Mirrors ef_execute_orders/valrClient.ts — keep in sync.
+export async function getFreshMarkPrice(pair: string, maxAgeMs = 30_000): Promise<number | null> {
+  const p = normalisePair(pair);
+  try {
+    const res = await fetch(`${VALR_API_URL}/v1/public/${p}/marketsummary`);
+    if (!res.ok) return null;
+    const j = await res.json();
+    const mark = Number(j?.markPrice);
+    const created = Date.parse(String(j?.created ?? ""));
+    if (!(mark > 0) || !Number.isFinite(created) || Date.now() - created > maxAgeMs) return null;
+    return mark;
+  } catch (_e) {
+    return null;
+  }
+}
+
 // Balances (available per currency). Mirrors ef_execute_orders/valrClient.ts — keep in sync.
 export async function getBalances(
   subaccountId?: string | null,

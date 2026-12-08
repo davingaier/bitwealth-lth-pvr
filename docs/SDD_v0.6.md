@@ -3,11 +3,30 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-12-08 (v0.6.231)
+**Last updated:** 2026-12-08 (v0.6.232)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.232 – Poller: LIMIT → MARKET "price moved 0.25 %" test reads the mark price, not the last trade
+**Date:** 2026-12-08 · **Status:** ✅ Deployed (`ef_poll_orders`); not yet exercised by a real resting order
+
+Small BTC orders (< `BTC_SLICE_MIN_USDT`) are placed as a post-only LIMIT at the best bid / ask and replaced by a
+MARKET order after 5 minutes or when the price has moved 0.25 % from the limit. The move was measured against VALR's
+`lastTradedPrice`, which on BTC/USDT is often minutes old (08:03Z: last trade 6 min old; 00:51Z on the R1 buy: last
+trade 47,550 against a 46,969 bid). Of the 34 LIMIT orders since 4 Nov, 11 were replaced within 2–9 s for that reason
+alone; a real move, conversely, could go unseen until the timeout. The test now uses `getFreshMarkPrice()` (tracks the
+global price; `null` when the summary is > 30 s old → the test is skipped for that pass and the 5-minute timeout still
+applies). The fallback order's USDT budget (`min(market price, limit price)`) reads the same number. `ef_market_fallback`
+(same idea, order-book based) is not scheduled and was left alone.
+
+**Expected gain is small — recorded so nobody over-reads it.** Of the 19 LIMIT orders that did rest the full 5 minutes,
+1 filled completely as maker (999's 13 Nov sell), 2 filled ~10 %, 16 filled nothing and went to market 0.03–0.35 %
+beyond the limit. A maker fill saves the spread (~0.1–0.2 %) and ~0.016 % in fees (0.07 % vs ~0.086 %). The change
+makes the rule behave as designed; whether small orders should wait at all on this book is a separate question.
+**Verification.** `deno check` = baseline; poller answers 200 after deploy; side-by-side at 08:03Z (bid 47,596, last
+47,562, mark 47,607, Binance 47,604). No open orders existed to test against.
 
 ### v0.6.231 – Execution follow-ups: sliced BTC orders, run lock, 1-minute retry, sturdier USDPC price, credential-alarm rule, all-in residue
 **Date:** 2026-12-08 · **Status:** ✅ Deployed (`ef_execute_orders`, `ef_poll_orders`, `ef_fetch_usdpc_price`, `ef_sweep_usdt_to_usdpc`); migrations `20261208_valr_cred_alarm_trading_customers.sql`, `20261208_execution_followups.sql` applied; verified live with two small orders
