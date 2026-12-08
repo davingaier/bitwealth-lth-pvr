@@ -140,8 +140,23 @@ export function sthCbReason(rule: string): string {
 }
 
 /** Headline / detail / implication for a position-change email. amountPct is the fraction of cash (BUY) or BTC (SELL). */
-export function sthCbActionCopy(action: "BUY" | "SELL", amountPct: number, currentAlloc: number, targetAlloc: number): { headline: string; detail: string; implication: string } {
+/**
+ * `placedFraction` (0–1): set when a BUY is still being executed in stages because the cash sits in thinly traded
+ * USDPC (2026-12-08: customer 49 was told "Moved into Bitcoin … normally fills within minutes" while 30 % had filled
+ * and the rest waited hours for liquidity). Leave undefined / null for an order that is complete or completing normally.
+ */
+export function sthCbActionCopy(action: "BUY" | "SELL", amountPct: number, currentAlloc: number, targetAlloc: number, placedFraction?: number | null): { headline: string; detail: string; implication: string } {
   const tgt = Math.round(targetAlloc * 100);
+  if (action === "BUY" && typeof placedFraction === "number" && placedFraction < 0.98) {
+    const done = Math.max(0, Math.min(99, Math.round(placedFraction * 100)));
+    return {
+      headline: targetAlloc >= 0.999 ? "Moving into Bitcoin" : `Increasing to ${tgt}% Bitcoin`,
+      detail: done > 0
+        ? `Your cash is being invested in Bitcoin in stages — about ${done}% of the purchase has been placed so far`
+        : "Your cash is being invested in Bitcoin in stages — the purchase has started",
+      implication: `Your Bitcoin exposure will build up to ${tgt}% as the purchase completes; until then the uninvested part stays in cash. Once complete, your portfolio rises and falls with the Bitcoin price, and the strategy will move to cash, or scale out in steps, when its signals say so — you will be notified each time.`,
+    };
+  }
   if (action === "BUY") {
     if (targetAlloc >= 0.999) {
       return {

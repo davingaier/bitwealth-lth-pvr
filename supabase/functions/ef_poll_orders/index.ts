@@ -30,7 +30,9 @@ const POLL_INTERVAL_MS = 10 * 1000; // 10 seconds
 const credentialCache = new Map<string, { subaccountId: string | null; credentials: ValrRequestCredentials | null }>();
 
 // --- Mop-up config (2026-11-07) ---
-const MOPUP_MIN_USDT = 20;      // below this the residue is left for the sweep
+// 2026-12-08: 20 → 5. The hourly sweep no longer touches an all-in STH_CB client's USDT (it used to be the fallback
+// for residue below 20), so customer 65's 12.68 USDT left after the R1 buy sat idle; VALR's BTCUSDT minimum is 0.52.
+const MOPUP_MIN_USDT = 5;
 const MOPUP_MAX_FRACTION = 0.05; // never spend more than 5 % of the just-filled notional (anything bigger is not residue)
 
 async function valrAvailableUsdt(subaccountId: string | null, credentials: ValrRequestCredentials | null): Promise<number> {
@@ -444,6 +446,50 @@ Deno.serve(async (req: Request)=>{
             continue;
           }
 
+          // 2.a2 Now that the LIMIT is cancelled, VALR's history summary carries the FINAL executed quantity and its
+          //      fee. The open-order status route used above has no fee field, so the partial fill booked in 2.0b had
+          //      fee 0 (customer 999, 2026-12-08: 0.03262918 BTC maker fill, 0.00002284 BTC fee missing → the ledger
+          //      held 2,284 sats more than VALR). Correct the fill — and the remainder, in case more filled while we
+          //      were cancelling.
+          let remQty = remainingQty;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              await new Promise((r) => setTimeout(r, 350));
+              const s2 = await getOrderSummaryById(valrOrderId, pair, subaccountId, credentials);
+              const l2 = Array.isArray(s2) ? s2[0] : s2;
+              if (!l2) continue;
+              const finalQty = Number(l2.totalExecutedQuantity ?? 0);
+              const finalFee = Number(l2.totalFee ?? 0);
+              if (finalQty > 0) {
+                const fillPatch = {
+                  price: Number(l2.averagePrice || l2.originalPrice || o.price),
+                  qty: finalQty,
+                  fee_asset: l2.feeCurrency || (side === "BUY" ? "BTC" : "USDT"),
+                  fee_qty: finalFee,
+                  raw: l2,
+                };
+                const { data: bookedFill } = await supabase.from("order_fills").select("fill_id").eq("exchange_order_id", o.exchange_order_id).limit(1);
+                if (bookedFill?.length) {
+                  await supabase.from("order_fills").update(fillPatch).eq("fill_id", bookedFill[0].fill_id);
+                } else {
+                  await supabase.from("order_fills").insert({ org_id: o.org_id, exchange_order_id: o.exchange_order_id, trade_ts: l2.orderUpdatedAt || l2.orderCreatedAt || new Date().toISOString(), ...fillPatch });
+                }
+                if (finalQty !== executedQty || finalFee > 0) console.log(`ef_poll_orders: partial fill for ${o.exchange_order_id} finalised from summary — qty ${executedQty} → ${finalQty}, fee ${finalFee} ${fillPatch.fee_asset}`);
+              }
+              remQty = Math.max(0, originalQty - Math.max(executedQty, finalQty));
+              break;
+            } catch (_sumErr) { /* summary not ready yet — retry */ }
+          }
+          if (remQty < 1e-8) {
+            // the LIMIT filled completely while we were cancelling it — nothing left for a MARKET order
+            await supabase.from("exchange_orders").update({
+              status: "filled", updated_at: new Date().toISOString(), last_polled_at: new Date().toISOString(),
+              poll_count: (o.poll_count ?? 0) + 1, requires_polling: false, raw: mergedRaw,
+            }).eq("exchange_order_id", o.exchange_order_id);
+            processed++;
+            continue;
+          }
+
           // 2.b Place a MARKET order for the remaining quantity
           const usePrice = marketPrice ?? Number(last.price ?? o.price ?? 0);
           let amount;
@@ -453,10 +499,10 @@ Deno.serve(async (req: Request)=>{
             // VALR for more USDT than the account holds.
             const placedPx = Number(o.price ?? 0);
             const budgetPx = placedPx > 0 ? Math.min(usePrice, placedPx) : usePrice;
-            amount = (remainingQty * budgetPx).toFixed(2);
+            amount = (remQty * budgetPx).toFixed(2);
           } else {
             // SELL: amount is base (BTC)
-            amount = remainingQty.toString();
+            amount = remQty.toString();
           }
 
           try {
@@ -470,7 +516,7 @@ Deno.serve(async (req: Request)=>{
               pair,
               side,
               price: usePrice,
-              qty: remainingQty,
+              qty: remQty,
               status: "submitted",
               submitted_at: new Date().toISOString(),
               raw: {
@@ -500,7 +546,7 @@ Deno.serve(async (req: Request)=>{
                 intent_id: o.intent_id,
                 exchange_order_id: o.exchange_order_id,
                 original_ext_order_id: o.ext_order_id,
-                remaining_qty: remainingQty,
+                remaining_qty: remQty,
                 side,
                 pair,
                 error: err instanceof Error ? err.message : String(err)
@@ -617,13 +663,18 @@ Deno.serve(async (req: Request)=>{
           if (partialCancelled && !isConversion && String(pair).replace("/", "").toUpperCase() === "BTCUSDT") {
             const remaining = Math.floor((Number(o.raw?.original_qty ?? o.qty ?? 0) - fillQty) * 1e8) / 1e8;
             if (remaining > 0.00001) {
-              const { data: intentRow } = await supabase.from("order_intents").select("note").eq("intent_id", o.intent_id).maybeSingle();
+              const { data: intentRow } = await supabase.from("order_intents").select("note, status, amount").eq("intent_id", o.intent_id).maybeSingle();
+              // A staged buy keeps its intent `pending` with the quantity still waiting for USDPC → USDT. ADD this
+              // order's unfilled part to it — overwriting dropped 0.8627 BTC of customer 49's R1 buy on 2026-12-08
+              // (the intent was closed after 0.029 BTC and 21,724 USDT sat idle).
+              const stillOpen = String(intentRow?.status ?? "") === "pending" ? Number(intentRow?.amount ?? 0) : 0;
+              const newAmount = Math.floor((stillOpen + remaining) * 1e8) / 1e8;
               await supabase.from("order_intents").update({
                 status: "pending",
-                amount: remaining,
-                note: `${intentRow?.note ?? ""} | ${fillQty} filled, ${remaining} re-queued after slippage cancel`.slice(0, 500),
+                amount: newAmount,
+                note: `${intentRow?.note ?? ""} | ${fillQty} filled, ${remaining} re-queued after slippage cancel${stillOpen > 0 ? ` (+${stillOpen} still awaiting funding = ${newAmount})` : ""}`.slice(0, 500),
               }).eq("intent_id", o.intent_id);
-              console.log(`ef_poll_orders: intent ${o.intent_id} re-opened for remaining ${remaining} BTC`);
+              console.log(`ef_poll_orders: intent ${o.intent_id} re-opened for ${newAmount} BTC (${remaining} unfilled${stillOpen > 0 ? ` + ${stillOpen} awaiting funding` : ""})`);
             }
           }
           // ── Mop-up (2026-11-07): the executor sizes buys at 0.999 × USDT so a MARKET fallback can never be rejected

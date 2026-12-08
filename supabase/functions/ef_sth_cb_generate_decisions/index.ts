@@ -22,7 +22,7 @@ import { getServiceKey } from "../_shared/supabaseKeys.ts";
 import { getServiceClient } from "./client.ts";
 import { requireOrgAdmin } from "../_shared/adminAuth.ts";
 import { logAlert } from "../_shared/alerting.ts";
-import { LiveCustomer, LiveSignal, planCustomerDecision } from "../_shared/sth_cb_live.ts";
+import { LiveCustomer, LiveSignal, planCustomerDecision, positionChangeNotice } from "../_shared/sth_cb_live.ts";
 import { sendTemplateEmail } from "../_shared/sendTemplateEmail.ts";
 import { sthCbActionCopy, sthCbReason } from "../_shared/strategyEmail.ts";
 
@@ -143,7 +143,7 @@ Deno.serve(async (req) => {
     {
       const ids = customers.map((c) => Number(c.customer_id));
       const { data: prev } = await sb.schema("sth_cb").from("decisions_daily")
-        .select("customer_id, trade_date, action, rule, target_alloc, current_alloc, notified_at")
+        .select("customer_id, trade_date, action, rule, target_alloc, current_alloc, notified_at, notify_skipped")
         .eq("org_id", org_id).in("customer_id", ids).lte("trade_date", tradeDate).gte("trade_date", addDays(tradeDate, -14))
         .order("trade_date", { ascending: false });
       for (const r of prev ?? []) {
@@ -240,19 +240,61 @@ Deno.serve(async (req) => {
             continue;
           }
           // A repeat of the last notified decision whose order still has not executed is a retry, not news for the client.
+          // "Known to the client" = it was emailed, or it was itself suppressed as a follow-up of something emailed —
+          // otherwise the chain breaks on day 3 of a slow order and the client is mailed again.
           const last = priorEarlier.get(cid);
+          const lastKnownAt: string | null = !last ? null
+            : last.notified_at ? String(last.notified_at)
+            : ["retry", "continuation", "residue"].includes(String(last.notify_skipped ?? "")) ? `${last.trade_date}T00:00:00Z` : null;
           const isRetry = !!last && last.action === p.action && String(last.rule ?? "") === String(p.rule ?? "")
-            && near(last.target_alloc, p.targetAlloc) && near(last.current_alloc, p.currentAlloc) && !!last.notified_at;
+            && near(last.target_alloc, p.targetAlloc) && near(last.current_alloc, p.currentAlloc) && !!lastKnownAt;
           if (isRetry && st !== "filled" && st !== "submitted") {
             summary.emails.push(`#${cid}: retry — not re-notified`);
             await markDecision(cid, { notify_skipped: "retry" });
             await logAlert(sb, COMPONENT, "warn", `Customer ${cid}: ${p.action} (${p.rule}) re-planned — the ${last!.trade_date} order never executed; client not re-emailed`, { trade_date: tradeDate, previous_trade_date: last!.trade_date, order_status: st || null, target_alloc: p.targetAlloc, current_alloc: p.currentAlloc }, org_id, cid);
             continue;
           }
-          const orderStatusText = st === "filled" ? `Filled on VALR at about $${Number(o?.price ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })} per BTC`
+          // 2026-12-08: the remainder of a staged buy the client already knows about, or a few dollars of residue,
+          // is not news either (49 and 65 would each have had a second "Bitcoin" email the day after the R1 buy).
+          // A deposit since the last notice always re-enables the email.
+          {
+            const sinceIso = lastKnownAt ?? `${addDays(tradeDate, -3)}T00:00:00Z`;
+            const { data: dep } = await sb.schema("lth_pvr").from("ledger_lines").select("ledger_id")
+              .eq("org_id", org_id).eq("customer_id", cid).eq("kind", "topup").gt("created_at", sinceIso).limit(1);
+            const buyUsd = typeof p.cash_usd === "number" ? num(p.cash_usd) * num(p.amountPct) : null;
+            const verdict = positionChangeNotice(
+              { action: p.action as "BUY" | "SELL" | "HOLD", rule: String(p.rule ?? ""), targetAlloc: num(p.targetAlloc), buyUsd },
+              last ? { action: String(last.action), targetAlloc: num(last.target_alloc), notifiedAt: lastKnownAt } : null,
+              (dep?.length ?? 0) > 0,
+            );
+            if (!verdict.send) {
+              summary.emails.push(`#${cid}: ${verdict.reason} — not re-notified`);
+              await markDecision(cid, { notify_skipped: verdict.reason });
+              continue;
+            }
+          }
+          // A BUY whose funding (USDPC → USDT) is still converting is executed in stages: say so, with how much is placed.
+          let placedFraction: number | null = null;
+          if (p.action === "BUY") {
+            const { data: pend } = await sb.schema("lth_pvr").from("order_intents").select("pair, amount")
+              .eq("org_id", org_id).eq("customer_id", cid).eq("trade_date", tradeDate).eq("status", "pending")
+              .or("and(pair.eq.BTC/USDT,side.eq.BUY),reason.eq.usdpc_prebuy_convert");
+            if (pend?.length) {
+              const pendingBtc = pend.filter((x) => x.pair === "BTC/USDT").reduce((s, x) => s + num(x.amount), 0);
+              const { data: placed } = await sb.schema("lth_pvr").from("exchange_orders")
+                .select("qty, status, pair, order_intents!inner(customer_id, trade_date)")
+                .eq("order_intents.customer_id", cid).eq("order_intents.trade_date", tradeDate).eq("pair", "BTC/USDT").in("status", ["submitted", "filled"]);
+              const placedBtc = (placed ?? []).reduce((s, x) => s + num(x.qty), 0);
+              placedFraction = placedBtc + pendingBtc > 0 ? placedBtc / (placedBtc + pendingBtc) : 0;
+            }
+          }
+          const staged = placedFraction !== null && placedFraction < 0.98;
+          const orderStatusText = staged
+            ? "Part of your cash is held in a yield-bearing dollar token that trades in limited size, so the purchase is completed in stages as liquidity becomes available on VALR — usually within hours, occasionally a day or more. Nothing is needed from you, and you will not receive a separate email for each stage; your portal shows the progress."
+            : st === "filled" ? `Filled on VALR at about $${Number(o?.price ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })} per BTC`
             : st === "submitted" ? "Your order is being executed on VALR and normally fills within minutes"
             : st ? `Order status: ${st} — our team is monitoring it` : "Your order is being placed on VALR";
-          const copy = sthCbActionCopy(p.action as "BUY" | "SELL", Number(p.amountPct), Number(p.currentAlloc), Number(p.targetAlloc));
+          const copy = sthCbActionCopy(p.action as "BUY" | "SELL", Number(p.amountPct), Number(p.currentAlloc), Number(p.targetAlloc), staged ? placedFraction : null);
           const r = await sendTemplateEmail({
             template_key: "sth_cb_position_change",
             to_email: cust.email,

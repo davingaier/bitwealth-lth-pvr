@@ -5,6 +5,8 @@ import { placeLimitOrder, placeMarketOrder, getOrderBook, getBalances, getOrderS
 import { logAlert } from "./alerting.ts";
 import { resolveCustomerCredentials, toRequestCredentials } from "../_shared/valrCredentials.ts";
 import { USDPC_PAIR } from "../_shared/usdpc.ts";
+import { bidDepthAtOrAbove, runProRataSell, usdpcReferencePrice } from "../_shared/usdpc_allocation.ts";
+import type { ConvCustomerState, ConvIntentState, ProRataResult, UsdpcReference } from "../_shared/usdpc_allocation.ts";
 
 // Poll just-placed USDPC conversion MARKET order(s) until they reach a FINAL
 // state (Filled/Cancelled/Failed), so the USDT they raise is actually settled
@@ -59,17 +61,31 @@ Deno.serve(async (req: Request)=>{
   });
   const todayStr = new Date().toISOString().slice(0, 10);
 
-  // ── USDPC/USDT liquidity model (2026-11-07) ──────────────────────────────────────────────────────────────
-  // The pair is a thin market-maker quote (bid ≈ mark − 0.3 %, a few k deep) with a 1.5 % slippage band and a
-  // 46 000-base per-order cap. One big MARKET sell is partially filled (IOC) or rejected ("would have matched
-  // outside of slippage price band"). Davin's tests: LIMIT sells do not fill. So: MARKET in chunks no larger than
-  // the bid depth within USDPC_MAX_SLIPPAGE of the mark, looping while the maker replenishes; whatever is left stays
-  // `pending` and is retried by the next run (pipeline guard every 30 min). The dependent BTC buy is sized to the
-  // USDT actually raised and likewise stays pending until the conversion completes.
-  const USDPC_MAX_SLIPPAGE = Number(Deno.env.get("USDPC_MAX_SLIPPAGE") ?? "0.01");   // vs mark price
+  // ── USDPC/USDT liquidity model (2026-11-07, revised 2026-12-08) ──────────────────────────────────────────
+  // The pair is a thin market-maker quote (a laddered bid, a few 10k deep, often absent for hours) with a 1.5 %
+  // exchange slippage band and a 46 000-base per-order cap. LIMIT sells do not fill (Davin's tests), so we sell
+  // MARKET in chunks no larger than the bid depth above our floor, looping while the maker replenishes; whatever is
+  // left stays `pending` for the 10-min retry cron. The dependent BTC buy is sized to the USDT actually raised.
+  //
+  // 2026-12-08 (first all-in signal with three funded clients — 106,769 USDPC to sell into 41,360 of bids):
+  //   • FLOOR is anchored: USDPC_MAX_SLIPPAGE below the median of the stored daily prices from before today. It used
+  //     to follow VALR's mark, which is the last trade — our own sells dragged it from 1.2123 to 1.1855 and the "1 %"
+  //     limit with it.
+  //   • DEPTH is shared pro rata across clients, in interleaved slices with a rotating start, instead of the first
+  //     client in the queue taking the best bids (999 filled 100 % at 1.204; 49 got 30 % at 1.191).
+  //   • The floor is enforced BY THE ORDER: every chunk is a LIMIT sell at the floor price with timeInForce IOC
+  //     (fill what is bid at the floor or better, cancel the rest). The first version sent MARKET orders sized from
+  //     the public order book — at 04:20Z the book still showed 16,000 of bids that the previous round had just
+  //     taken, and the second round's market orders ran down the ladder to ~1.188, 0.35 % under the floor, until
+  //     VALR's own band cancelled them. A snapshot can be stale; a limit price cannot.
+  const USDPC_MAX_SLIPPAGE = Number(Deno.env.get("USDPC_MAX_SLIPPAGE") ?? "0.01");   // vs the anchored reference
   const USDPC_MAX_BASE_PER_ORDER = 46_000;                                            // VALR pair limit
   const USDPC_MIN_CHUNK = 1;                                                          // VALR min base
-  const USDPC_MAX_CHUNKS_PER_RUN = 10;
+  const USDPC_MAX_ROUNDS = 12;
+  const USDPC_TICK = 0.00001;           // VALR USDPCUSDT price increment
+  const USDPC_ROUND_SLICES = 3;         // with several clients, offer a third of the visible depth per round …
+  const USDPC_MIN_SLICE = 1_000;        // … but never slices smaller than this
+  const USDPC_PHASE_BUDGET_MS = 70_000; // stop starting new rounds after this; the retry cron continues
   const BTC_MIN_BUY_USDT = 10;
   const usdpcPairCode = USDPC_PAIR.replace("/", "");
   async function usdpcMarkPrice(): Promise<number> {
@@ -80,14 +96,20 @@ Deno.serve(async (req: Request)=>{
     if (!(mark > 0)) throw new Error("no mark price");
     return mark;
   }
-  /** Bid depth (base units) at or above mark × (1 − slippage). */
-  async function usdpcSellDepth(): Promise<{ depth: number; mark: number; floor: number; bestBid: number }> {
-    const mark = await usdpcMarkPrice();
-    const floor = mark * (1 - USDPC_MAX_SLIPPAGE);
+  /** Reference for the sell floor: median of the last 7 stored daily prices before today (live mark only as bootstrap). */
+  async function usdpcReference(): Promise<UsdpcReference & { mark: number }> {
+    let mark = 0;
+    try { mark = await usdpcMarkPrice(); } catch (_e) { /* reference does not need it when history exists */ }
+    const { data: hist } = await sb.from("usdpc_prices_daily").select("date, price_usd").lt("date", todayDate).order("date", { ascending: false }).limit(7);
+    // deno-lint-ignore no-explicit-any
+    const ref = usdpcReferencePrice((hist ?? []).map((h: any) => Number(h.price_usd)), mark);
+    if (!(ref.price > 0)) throw new Error("no USDPC reference price (no stored history and no live mark)");
+    return { ...ref, mark };
+  }
+  /** Bid depth (base units) at or above `floor`. */
+  async function usdpcSellDepth(floor: number): Promise<{ depth: number; bestBid: number }> {
     const book = await getOrderBook(USDPC_PAIR);
-    let depth = 0;
-    for (const b of book.Bids ?? []) { if (Number(b.price) >= floor) depth += Number(b.quantity); }
-    return { depth, mark, floor, bestBid: Number(book.Bids?.[0]?.price ?? 0) };
+    return { depth: bidDepthAtOrAbove(book.Bids ?? [], floor), bestBid: Number(book.Bids?.[0]?.price ?? 0) };
   }
   /** Poll one order (by customerOrderId) to a final state; returns the VALR summary (executed qty derived). */
   async function waitFinal(customerOrderId: string, subaccountId: string | null, credentials: { apiKey: string; apiSecret: string } | null, maxMs = 15000) {
@@ -100,7 +122,9 @@ Deno.serve(async (req: Request)=>{
         const s = await getOrderSummaryByCustomerOrderId(customerOrderId, USDPC_PAIR, subaccountId, credentials);
         last = Array.isArray(s) ? s[0] : s;
         const st = String(last?.orderStatusType ?? last?.orderStatus ?? last?.status ?? "");
-        if (st === "Filled" || st === "Cancelled" || st === "Failed") break;
+        // final states: Filled / Cancelled / Failed / Expired / "Partially Filled and Cancelled Due To Slippage"
+        // (a plain "Partially Filled" is a resting order and is NOT final)
+        if (st === "Filled" || /cancel|fail|expired/i.test(st)) break;
       } catch (_e) { /* 400 while working */ }
       await new Promise((r) => setTimeout(r, 600));
     }
@@ -153,134 +177,215 @@ Deno.serve(async (req: Request)=>{
 
   let successCount = 0;
   let errorCount = 0;
-  
+
+  // ── Account resolution (exchange account + VALR credentials) — once per customer per run ─────────────────
+  type Acct = { exchange_account_id: string; subaccountId: string | null; credentials: ReturnType<typeof toRequestCredentials> };
+  const acctCache = new Map<number, Acct | null>();
+  // deno-lint-ignore no-explicit-any
+  async function resolveAccount(i: any): Promise<Acct | null> {
+    const cid = Number(i.customer_id);
+    if (acctCache.has(cid)) return acctCache.get(cid) ?? null;
+    // find customer's exchange_account_id (from consolidated table)
+    const { data: cs } = await sb.schema("public").from("customer_strategies").select("exchange_account_id").eq("org_id", org_id).eq("customer_id", i.customer_id).order("effective_from", {
+      ascending: false
+    }).limit(1);
+    const exchange_account_id = cs?.[0]?.exchange_account_id ?? null;
+    if (!exchange_account_id) {
+      console.warn(`No exchange_account_id for customer ${i.customer_id}, skipping intent ${i.intent_id}`);
+      await logAlert(
+        sb,
+        "ef_execute_orders",
+        "error",
+        `No exchange account configured for customer ${i.customer_id}`,
+        {
+          customer_id: i.customer_id,
+          intent_id: i.intent_id,
+          trade_date: todayDate
+        },
+        org_id,
+        i.customer_id
+      );
+      acctCache.set(cid, null);
+      return null;
+    }
+    // Look up VALR credentials for this customer (subaccount, API and Finova omnibus models)
+    try {
+      const creds = await resolveCustomerCredentials(sb, i.customer_id);
+      const acct: Acct = { exchange_account_id, subaccountId: creds.subaccountId, credentials: toRequestCredentials(creds) };
+      acctCache.set(cid, acct);
+      return acct;
+    } catch (credErr) {
+      const errMsg = credErr instanceof Error ? credErr.message : String(credErr);
+      console.error(`Credential resolution failed for customer ${i.customer_id}:`, errMsg);
+      await logAlert(sb, "ef_execute_orders", "error",
+        `Credential resolution failed: ${errMsg}`,
+        { customer_id: i.customer_id, intent_id: i.intent_id, exchange_account_id, error: errMsg },
+        org_id, i.customer_id);
+      acctCache.set(cid, null);
+      return null;
+    }
+  }
+
+  // ── Phase 1 — USDPC → USDT funding conversions, shared pro rata across customers (2026-12-08) ───────────
+  // All pending SELL conversions are executed here, before any BTC buy, so that scarce bid depth is split in
+  // proportion to what each customer still needs (see the liquidity model above). The main loop skips them.
+  const handledConversions = new Set<string>();
+  {
+    // deno-lint-ignore no-explicit-any
+    type IntentState = ConvIntentState & { row: any };
+    type Cust = ConvCustomerState<Acct> & { intents: IntentState[] };
+    // deno-lint-ignore no-explicit-any
+    const sellConvs = (intents as any[]).filter((r) => isUsdpcConversion(r) && String(r.side).toUpperCase() === "SELL")
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    const custs: Cust[] = [];
+    for (const row of sellConvs) {
+      handledConversions.add(row.intent_id);
+      const acct = await resolveAccount(row);
+      if (!acct) { errorCount++; continue; }
+      let c = custs.find((x) => x.customerId === Number(row.customer_id));
+      if (!c) { c = { customerId: Number(row.customer_id), acct, intents: [] }; custs.push(c); }
+      const { count: priorChunks } = await sb.from("exchange_orders").select("exchange_order_id", { count: "exact", head: true }).eq("intent_id", row.intent_id);
+      c.intents.push({ row, intentId: row.intent_id, remaining: Number(row.amount), chunkNo: Number(priorChunks ?? 0), sold: 0, raised: 0, placed: 0 });
+    }
+    // never try to sell more than the USDPC actually on the account
+    for (const c of custs) {
+      try {
+        const bals = await getBalances(c.acct.subaccountId, c.acct.credentials);
+        let left = Number(bals["USDPC"] ?? 0);   // the call succeeded: a missing row means no USDPC
+        if (Number.isFinite(left) && left >= 0) {
+          for (const ci of c.intents) { ci.remaining = +Math.min(ci.remaining, left).toFixed(8); left = Math.max(0, left - ci.remaining); }
+        }
+      } catch (_balErr) { /* fall back to the sized amounts */ }
+    }
+
+    if (custs.length) {
+      let ref: (UsdpcReference & { mark: number }) | null = null;
+      try { ref = await usdpcReference(); } catch (refErr) { console.error("USDPC reference price unavailable — conversions left pending:", refErr instanceof Error ? refErr.message : String(refErr)); }
+      const floor = ref ? ref.price * (1 - USDPC_MAX_SLIPPAGE) : 0;
+      // limit price = the floor rounded UP to the tick, so a fill can never be below the floor
+      const floorPx = (Math.ceil(floor / USDPC_TICK - 1e-9) * USDPC_TICK).toFixed(5);
+      const rejections: string[] = [];
+      let run: ProRataResult = { rounds: 0, lastDepth: 0, lastBestBid: 0, bookGone: false };
+      if (ref) {
+        const refNow = ref;
+        run = await runProRataSell<Acct>(custs, {
+          readDepth: () => usdpcSellDepth(floor),
+          sell: async (c, ci, chunk, coid, ctx) => {
+            // LIMIT at the floor, immediate-or-cancel: fills only against bids at the floor or better and cancels
+            // the remainder, whatever the order-book snapshot said. A synchronous VALR rejection throws; the loop
+            // treats that as "no depth right now", stops the phase and leaves the rest to the retry cron.
+            let convResp;
+            try {
+              convResp = await placeLimitOrder({
+                side: "SELL", pair: USDPC_PAIR, price: floorPx, quantity: String(chunk),
+                customerOrderId: coid, timeInForce: "IOC", postOnly: false,
+              }, c.acct.subaccountId, c.acct.credentials);
+            } catch (placeErr) {
+              const pm = placeErr instanceof Error ? placeErr.message : String(placeErr);
+              console.warn(`USDPC chunk for intent ${ci.intentId} (customer ${c.customerId}) rejected at placement: ${pm}`);
+              rejections.push(pm.slice(0, 200));
+              throw placeErr;
+            }
+            const fin = await waitFinal(coid, c.acct.subaccountId, c.acct.credentials);
+            await sb.from("exchange_orders").insert({
+              org_id, exchange_account_id: c.acct.exchange_account_id, intent_id: ci.intentId, ext_order_id: convResp?.orderId ?? convResp?.id,
+              // price stays 0: ef_poll_orders must never treat a conversion chunk as a resting LIMIT to "fall back" from
+              pair: USDPC_PAIR, side: "SELL", price: 0, qty: chunk,
+              status: "submitted",  // ef_poll_orders finalises (books partial-cancelled chunks as fills)
+              raw: { valr: convResp, subaccountId: c.acct.subaccountId, order_type: "LIMIT_IOC", limit_price: floorPx, usdpc_conversion: true, reason: (ci as IntentState).row?.reason,
+                     chunk: ci.chunkNo, customer_order_id: coid, depth_at_place: ctx.depth, mark_at_place: refNow.mark, ref_price: refNow.price, ref_source: refNow.source,
+                     floor, round: ctx.round, pro_rata_alloc: ctx.alloc, first_status: fin.status, first_executed: fin.executed },
+            });
+            // VALR reports an IOC that found nothing at the limit as Failed / "Immediate Or Cancel order did not match and
+            // was therefore cancelled" — that is the normal "no bids at the floor" outcome, not a rejection.
+            const failedReason = String(fin.summary?.failedReason || fin.status);
+            if (fin.executed <= 0 && /fail/i.test(fin.status) && !/did not match/i.test(failedReason)) rejections.push(failedReason.slice(0, 200));
+            const avg = Number(fin.summary?.averagePrice);
+            return { executed: fin.executed, avgPrice: avg > 0 ? avg : null };
+          },
+          sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+          now: () => Date.now(),
+        }, {
+          minChunk: USDPC_MIN_CHUNK, maxPerOrder: USDPC_MAX_BASE_PER_ORDER, maxRounds: USDPC_MAX_ROUNDS,
+          roundSlices: USDPC_ROUND_SLICES, minSlice: USDPC_MIN_SLICE, budgetMs: USDPC_PHASE_BUDGET_MS, replenishMs: 800,
+        });
+      }
+      const { rounds, lastDepth, lastBestBid } = run;
+      // An IOC limit sell that VALR refuses outright (not merely "nothing to match") would stall every conversion
+      // silently — surface it once per day per reason.
+      for (const reason of [...new Set(rejections)]) {
+        const { count: seen } = await sb.schema("public").from("alert_events").select("alert_id", { count: "exact", head: true })
+          .eq("component", "ef_execute_orders").is("resolved_at", null).gte("created_at", `${todayDate}T00:00:00Z`).like("message", "USDPC sell order rejected by VALR%");
+        if (Number(seen ?? 0) > 0) break;
+        await logAlert(sb, "ef_execute_orders", "warn",
+          `USDPC sell order rejected by VALR: ${reason} — limit ${floorPx} IOC; conversions stay pending and the 10-min retry continues`,
+          { reason, limit_price: floorPx, floor, ref_price: ref?.price ?? null, mark: ref?.mark ?? null, best_bid: lastBestBid, depth: lastDepth }, org_id);
+      }
+      const remainingOf = (c: Cust) => c.intents.reduce((s, x) => s + x.remaining, 0);
+
+      const slipPct = +(USDPC_MAX_SLIPPAGE * 100).toFixed(2);
+      const refLabel = ref ? `${ref.source === "median" ? `${ref.samples}-day median` : "live mark"} ${ref.price.toFixed(5)}` : "reference price (unavailable)";
+      const bookTxt = ref
+        ? `bids ≥ ${floor.toFixed(5)} (${slipPct}% below ${refLabel}) were ${lastDepth.toFixed(2)} (best bid ${lastBestBid})`
+        : "no reference price available";
+      for (const c of custs) {
+        const custSold = c.intents.reduce((s, x) => s + x.sold, 0);
+        const custRaised = c.intents.reduce((s, x) => s + x.raised, 0);
+        const custPlaced = c.intents.reduce((s, x) => s + x.placed, 0);
+        for (const ci of c.intents) {
+          const i = ci.row;
+          const baseNote = String(i.note ?? "").split(" | ")[0];         // keep the sizing note, replace the run summary
+          const summaryTxt = `sold ${ci.sold.toFixed(2)} USDPC (≈${ci.raised.toFixed(2)} USDT) in ${ci.placed} chunk(s) this run; remaining ${ci.remaining.toFixed(2)}; ${bookTxt}`;
+          if (ci.remaining < USDPC_MIN_CHUNK) {
+            await sb.from("order_intents").update({ status: "executed", note: `${baseNote} | ${summaryTxt}`.slice(0, 500) }).eq("intent_id", i.intent_id);
+            successCount++;
+            continue;
+          }
+          // keep the intent pending with the remaining amount so the retry cron (every 10 min) continues
+          await sb.from("order_intents").update({ amount: ci.remaining, note: `${baseNote} | ${summaryTxt}`.slice(0, 500) }).eq("intent_id", i.intent_id);
+          conversionIncomplete.add(c.customerId);
+          if (ci.placed) successCount++;
+          // Nothing sold for this customer: warn once per intent (deduped); zero-progress repeats every 10 min while the
+          // maker is absent go to the function log only (the retry cron owns them).
+          if (custSold <= 0) {
+            const { count: already } = await sb.schema("public").from("alert_events").select("alert_id", { count: "exact", head: true })
+              .eq("component", "ef_execute_orders").eq("customer_id", i.customer_id).is("resolved_at", null).like("message", `%no USDPC depth%intent ${i.intent_id}%`);
+            if (Number(already ?? 0) === 0) {
+              await logAlert(sb, "ef_execute_orders", "warn",
+                `USDPC conversion for customer ${i.customer_id}: no USDPC depth within ${slipPct}% of the ${refLabel} — intent ${i.intent_id} (${ci.remaining.toFixed(2)} USDPC) stays pending; the 10-min retry continues`,
+                { customer_id: i.customer_id, intent_id: i.intent_id, remaining: ci.remaining, depth: lastDepth, floor, ref_price: ref?.price ?? null, ref_source: ref?.source ?? null, mark: ref?.mark ?? null, best_bid: lastBestBid }, org_id, i.customer_id);
+            } else {
+              console.log(`USDPC conversion ${i.intent_id}: ${summaryTxt}`);
+            }
+          }
+        }
+        const custRemaining = remainingOf(c);
+        if (custSold > 0 && custRemaining >= USDPC_MIN_CHUNK) {
+          await logAlert(sb, "ef_execute_orders", "info",
+            `USDPC conversion for customer ${c.customerId} progressed — sold ${custSold.toFixed(2)} USDPC (≈${custRaised.toFixed(2)} USDT) in ${custPlaced} order(s)${custs.length > 1 ? `, shared pro rata with ${custs.length - 1} other client(s)` : ""}; remaining ${custRemaining.toFixed(2)}; ${bookTxt}; will retry`,
+            { customer_id: c.customerId, remaining: custRemaining, sold: custSold, raised_usdt: custRaised, orders: custPlaced, rounds, depth: lastDepth, floor, ref_price: ref?.price ?? null, ref_source: ref?.source ?? null, mark: ref?.mark ?? null, best_bid: lastBestBid }, org_id, c.customerId);
+        }
+        if (custSold > 0) convertedThisRun = true;
+      }
+    }
+  }
+
   for (const i of intents ?? []){
     try {
-      // find customer's exchange_account_id (from consolidated table)
-      const { data: cs } = await sb.schema("public").from("customer_strategies").select("exchange_account_id").eq("org_id", org_id).eq("customer_id", i.customer_id).order("effective_from", {
-        ascending: false
-      }).limit(1);
-      const exchange_account_id = cs?.[0]?.exchange_account_id ?? null;
-      if (!exchange_account_id) {
-        console.warn(`No exchange_account_id for customer ${i.customer_id}, skipping intent ${i.intent_id}`);
-        await logAlert(
-          sb,
-          "ef_execute_orders",
-          "error",
-          `No exchange account configured for customer ${i.customer_id}`,
-          {
-            customer_id: i.customer_id,
-            intent_id: i.intent_id,
-            trade_date: todayDate
-          },
-          org_id,
-          i.customer_id
-        );
+      if (handledConversions.has(i.intent_id)) continue;   // USDPC → USDT conversions were executed in phase 1
+      const acct = await resolveAccount(i);
+      if (!acct) {
         errorCount++;
         continue;
       }
-      // Look up VALR credentials for this customer (subaccount, API and Finova omnibus models)
-      let subaccountId: string | null = null;
-      let credentials: { apiKey: string; apiSecret: string } | null = null;
-      try {
-        const creds = await resolveCustomerCredentials(sb, i.customer_id);
-        subaccountId = creds.subaccountId;
-        credentials = toRequestCredentials(creds);
-      } catch (credErr) {
-        const errMsg = credErr instanceof Error ? credErr.message : String(credErr);
-        console.error(`Credential resolution failed for customer ${i.customer_id}:`, errMsg);
-        await logAlert(sb, "ef_execute_orders", "error",
-          `Credential resolution failed: ${errMsg}`,
-          { customer_id: i.customer_id, intent_id: i.intent_id, exchange_account_id, error: errMsg },
-          org_id, i.customer_id);
-        errorCount++;
-        continue;
-      }
+      const { exchange_account_id, subaccountId, credentials } = acct;
       // --- USDPC CONVERSION PATH (market order on USDPC/USDT) ---
-      // Conversion intents fund (or invest) around the BTC trades. They are
-      // always MARKET orders and are ordered first in the queue so the USDT
-      // they raise is settled before the dependent BTC buy is placed.
+      // Only BUY conversions (the sweep of idle USDT into USDPC) reach this point; they are always MARKET orders
+      // and are ordered first in the queue.
       if (isUsdpcConversion(i)) {
         try {
           const convSide = i.side.toUpperCase() === "BUY" ? "BUY" : "SELL";
-          if (convSide === "SELL") {
-            // ── Chunked USDPC → USDT (see liquidity model above) ──────────────────────────────────
-            let remaining = Number(i.amount);
-            try {
-              const bals = await getBalances(subaccountId, credentials);
-              const liveUsdpc = Number(bals["USDPC"] ?? 0);
-              if (liveUsdpc >= 0 && remaining > liveUsdpc) remaining = +liveUsdpc.toFixed(8);
-            } catch (_balErr) { /* fall back to sized amount */ }
-            const { count: priorChunks } = await sb.from("exchange_orders").select("exchange_order_id", { count: "exact", head: true }).eq("intent_id", i.intent_id);
-            let n = Number(priorChunks ?? 0);
-            let soldThisRun = 0, raisedThisRun = 0, placed = 0;
-            let lastDepth = 0, lastMark = 0, lastBestBid = 0;
-            await new Promise((r) => setTimeout(r, 1500)); // let the public book reflect the previous intent's fills
-            while (remaining >= USDPC_MIN_CHUNK && placed < USDPC_MAX_CHUNKS_PER_RUN) {
-              const d = await usdpcSellDepth();
-              lastDepth = d.depth; lastMark = d.mark; lastBestBid = d.bestBid;
-              const chunk = Math.floor(Math.min(remaining, d.depth, USDPC_MAX_BASE_PER_ORDER) * 100) / 100;
-              if (chunk < USDPC_MIN_CHUNK) break;                        // no acceptable depth right now
-              n++; placed++;
-              const coid = n === 1 ? i.intent_id : `${i.intent_id}-c${n}`;
-              // deno-lint-ignore no-explicit-any
-              let convResp: any;
-              try {
-                convResp = await placeMarketOrder(USDPC_PAIR, "SELL", String(chunk), coid, subaccountId, credentials, false);
-              } catch (placeErr) {
-                // VALR rejects synchronously when the book moved under us ("slippage price band") — that is "no depth
-                // right now", not a failure of the intent: stop this run and let the retry cron try again.
-                const pm = placeErr instanceof Error ? placeErr.message : String(placeErr);
-                console.warn(`USDPC chunk ${n} for intent ${i.intent_id} rejected at placement: ${pm}`);
-                n--; placed--;
-                break;
-              }
-              const convExtId = convResp?.orderId ?? convResp?.id;
-              const fin = await waitFinal(coid, subaccountId, credentials);
-              await sb.from("exchange_orders").insert({
-                org_id, exchange_account_id, intent_id: i.intent_id, ext_order_id: convExtId,
-                pair: USDPC_PAIR, side: "SELL", price: 0, qty: chunk,
-                status: "submitted",  // ef_poll_orders finalises (books partial-cancelled chunks as fills)
-                raw: { valr: convResp, subaccountId, order_type: "MARKET", usdpc_conversion: true, reason: i.reason,
-                       chunk: n, customer_order_id: coid, depth_at_place: d.depth, mark_at_place: d.mark, first_status: fin.status, first_executed: fin.executed },
-              });
-              soldThisRun += fin.executed;
-              raisedThisRun += fin.executed * Number(fin.summary?.averagePrice ?? d.bestBid ?? d.mark);
-              remaining = +(remaining - fin.executed).toFixed(8);
-              if (fin.executed < chunk * 0.5) break;                     // book pulled away — stop hammering it
-              await new Promise((r) => setTimeout(r, 800));              // let the maker replenish
-            }
-            const done = remaining < USDPC_MIN_CHUNK;
-            const summaryTxt = `sold ${soldThisRun.toFixed(2)} USDPC (≈${raisedThisRun.toFixed(2)} USDT) in ${placed} chunk(s); remaining ${remaining.toFixed(2)}; depth≤${USDPC_MAX_SLIPPAGE * 100}% of mark ${lastMark.toFixed(5)} was ${lastDepth.toFixed(2)} (best bid ${lastBestBid})`;
-            if (done) {
-              await sb.from("order_intents").update({ status: "executed", note: `${i.note ?? ""} | ${summaryTxt}`.slice(0, 500) }).eq("intent_id", i.intent_id);
-              successCount++;
-            } else {
-              // keep the intent pending with the remaining amount so the next run (pipeline guard, 30 min) continues
-              await sb.from("order_intents").update({ amount: remaining, note: `${i.note ?? ""} | ${summaryTxt}`.slice(0, 500) }).eq("intent_id", i.intent_id);
-              conversionIncomplete.add(Number(i.customer_id));
-              // Alert only on progress (info) or once per intent when nothing could be sold (warn, deduped); zero-progress
-              // repeats every 10 min while the maker is absent go to the function log only (the retry cron owns them).
-              if (soldThisRun > 0) {
-                await logAlert(sb, "ef_execute_orders", "info",
-                  `USDPC conversion for customer ${i.customer_id} progressed — ${summaryTxt}; will retry`,
-                  { customer_id: i.customer_id, intent_id: i.intent_id, remaining, sold: soldThisRun, raised_usdt: raisedThisRun, depth: lastDepth, mark: lastMark, best_bid: lastBestBid }, org_id, i.customer_id);
-              } else {
-                const { count: already } = await sb.schema("public").from("alert_events").select("alert_id", { count: "exact", head: true })
-                  .eq("component", "ef_execute_orders").eq("customer_id", i.customer_id).is("resolved_at", null).like("message", `%no USDPC depth%intent ${i.intent_id}%`);
-                if (Number(already ?? 0) === 0) {
-                  await logAlert(sb, "ef_execute_orders", "warn",
-                    `USDPC conversion for customer ${i.customer_id}: no USDPC depth within ${USDPC_MAX_SLIPPAGE * 100}% of mark — intent ${i.intent_id} (${remaining.toFixed(2)} USDPC) stays pending; the 10-min retry continues`,
-                    { customer_id: i.customer_id, intent_id: i.intent_id, remaining, depth: lastDepth, mark: lastMark, best_bid: lastBestBid }, org_id, i.customer_id);
-                } else {
-                  console.log(`USDPC conversion ${i.intent_id}: ${summaryTxt}`);
-                }
-              }
-              if (placed) successCount++;
-            }
-            if (soldThisRun > 0) { convertedThisRun = true; }
-            continue;
-          }
+          if (convSide === "SELL") continue;                 // defensive — sells belong to phase 1
           // ── BUY USDPC with an exact USDT (quote) amount (sweep) ──
           const amountStr = String(i.amount);
           const useQuote = true;
@@ -395,7 +500,14 @@ Deno.serve(async (req: Request)=>{
         const { count: openForIntent } = await sb.from("exchange_orders").select("exchange_order_id", { count: "exact", head: true }).eq("intent_id", i.intent_id).eq("status", "submitted");
         if (Number(openForIntent ?? 0) > 0) { console.log(`BUY ${i.intent_id}: earlier order still open — skipping this run`); continue; }
         const topUpUsdt = effQty * (Number(i.limit_price) > 0 ? Number(i.limit_price) : 0);
-        if (topUpUsdt > 0 && topUpUsdt < 500) { console.log(`BUY ${i.intent_id}: top-up ${topUpUsdt.toFixed(2)} USDT below 500 — waiting for more liquidity`); continue; }
+        const stillConverting = conversionIncomplete.has(Number(i.customer_id));
+        // While the USDPC conversion is still trickling in, batch the top-ups (≥ 500 USDT each). Once it is complete
+        // buy whatever is left: with pro-rata sharing a small client's last tranche is routinely below 500.
+        if (topUpUsdt > 0 && topUpUsdt < 500 && stillConverting) { console.log(`BUY ${i.intent_id}: top-up ${topUpUsdt.toFixed(2)} USDT below 500 — waiting for more liquidity`); continue; }
+        if (topUpUsdt > 0 && topUpUsdt < BTC_MIN_BUY_USDT) {
+          await sb.from("order_intents").update({ status: "executed", note: `${i.note ?? ""} | residual ${topUpUsdt.toFixed(2)} USDT below the ${BTC_MIN_BUY_USDT} USDT minimum — left for the mop-up / next run`.slice(0, 500) }).eq("intent_id", i.intent_id);
+          continue;
+        }
       }
       const btcCoid = Number(priorBtcOrders ?? 0) === 0 ? i.intent_id : `${i.intent_id}-r${Number(priorBtcOrders) + 1}`;
       

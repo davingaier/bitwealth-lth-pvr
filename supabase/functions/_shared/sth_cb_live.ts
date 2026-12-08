@@ -87,7 +87,7 @@ export function planCustomerDecision(sig: LiveSignal, c: LiveCustomer): LiveDeci
     if (buyUsd < c.minOrderUsdt) return hold("Hold", `Top-up ${buyUsd.toFixed(2)} USDT below minimum order`);
     const pct = fullTarget ? 1 : Math.min(1, buyUsd / cashUsd);
     const isJoin = c.btcBalance <= 0 && current <= EPS && !allocationIncreased;
-    const rule = isJoin ? "Join: adopt current state" : (allocationIncreased ? sig.rule : "Deploy contribution");
+    const rule = isJoin ? "Join: adopt current state" : (allocationIncreased ? sig.rule : DEPLOY_CONTRIBUTION_RULE);
     const note = isJoin
       ? `Strategy is in the market (${Math.round(target * 100)}% BTC) — deploying all cash on joining (join_policy=${c.joinPolicy})`
       : (allocationIncreased ? sig.note : `In market (${Math.round(target * 100)}% BTC) — idle cash deployed`);
@@ -109,4 +109,34 @@ export function planCustomerDecision(sig: LiveSignal, c: LiveCustomer): LiveDeci
   }
 
   return hold("Hold", sig.inMarket ? `In market (${Math.round(target * 100)}% BTC) — allocation on target` : "In cash — no entry signal");
+}
+
+// ---------------------------------------------------------------------------
+// Is a BUY decision news for the client? (2026-12-08)
+// ---------------------------------------------------------------------------
+// A position-change email is sent once per genuine change. Two kinds of follow-up BUY are NOT news:
+//   • continuation — the engine re-plans the unfilled remainder of a buy the client was already told about
+//     (cash parked in thin USDPC can take a day or more to convert; customer 49, 2026-12-08);
+//   • residue      — a few dollars left by rounding / price movement after a fill (customer 65: 12.68 USDT).
+// A new deposit being invested IS news, so a top-up since the last notice always re-enables the email.
+export const DEPLOY_CONTRIBUTION_RULE = "Deploy contribution";
+export const RESIDUE_MAX_USD = 25;
+
+export interface LastNotice {
+  action: string;
+  targetAlloc: number;
+  /** when the client was last emailed about that decision (null = never) */
+  notifiedAt: string | null;
+}
+export type NoticeVerdict = { send: true } | { send: false; reason: "continuation" | "residue" };
+
+export function positionChangeNotice(
+  d: { action: "BUY" | "SELL" | "HOLD"; rule: string; targetAlloc: number; buyUsd?: number | null },
+  last: LastNotice | null,
+  depositSinceLast: boolean,
+): NoticeVerdict {
+  if (d.action !== "BUY" || d.rule !== DEPLOY_CONTRIBUTION_RULE || depositSinceLast) return { send: true };
+  if (last && last.action === "BUY" && !!last.notifiedAt && Math.abs(last.targetAlloc - d.targetAlloc) < 0.005) return { send: false, reason: "continuation" };
+  if (typeof d.buyUsd === "number" && d.buyUsd >= 0 && d.buyUsd < RESIDUE_MAX_USD) return { send: false, reason: "residue" };
+  return { send: true };
 }

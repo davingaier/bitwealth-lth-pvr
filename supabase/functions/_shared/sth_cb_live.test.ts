@@ -80,3 +80,36 @@ Deno.test("unfunded customer → HOLD", () => {
   const d = planCustomerDecision(sig(), cust());
   assertEquals(d.action, "HOLD");
 });
+
+// ── Client notices (2026-12-08) ────────────────────────────────────────────────────────────────────────────────
+import { positionChangeNotice } from "./sth_cb_live.ts";
+import { sthCbActionCopy } from "./strategyEmail.ts";
+
+Deno.test("notice: the next day's remainder of a staged buy, and residue, are not news; a deposit is", () => {
+  const r1 = { action: "BUY", targetAlloc: 1, notifiedAt: "2026-12-08T00:51:28Z" };
+  // 49 on 9 Dec: 70 % of the R1 buy still to place → engine re-plans it as "Deploy contribution"
+  assertEquals(positionChangeNotice({ action: "BUY", rule: "Deploy contribution", targetAlloc: 1, buyUsd: 78000 }, r1, false), { send: false, reason: "continuation" });
+  // 65 on 9 Dec: 12.68 USDT left over
+  assertEquals(positionChangeNotice({ action: "BUY", rule: "Deploy contribution", targetAlloc: 1, buyUsd: 12.68 }, r1, false), { send: false, reason: "continuation" });
+  // same residue with no recent notice at all
+  assertEquals(positionChangeNotice({ action: "BUY", rule: "Deploy contribution", targetAlloc: 1, buyUsd: 12.68 }, null, false), { send: false, reason: "residue" });
+  // a new deposit being invested is always reported
+  assertEquals(positionChangeNotice({ action: "BUY", rule: "Deploy contribution", targetAlloc: 1, buyUsd: 500 }, r1, true), { send: true });
+  assertEquals(positionChangeNotice({ action: "BUY", rule: "Deploy contribution", targetAlloc: 1, buyUsd: 5000 }, null, false), { send: true });
+  // genuine signals are never suppressed here
+  assertEquals(positionChangeNotice({ action: "BUY", rule: "R1 Capitulation buy", targetAlloc: 1, buyUsd: 10 }, r1, false), { send: true });
+  assertEquals(positionChangeNotice({ action: "SELL", rule: "R3 Trend exit", targetAlloc: 0 }, r1, false), { send: true });
+  // the last notice was a SELL, or for a different target → this buy is news
+  assertEquals(positionChangeNotice({ action: "BUY", rule: "Deploy contribution", targetAlloc: 1, buyUsd: 900 }, { action: "SELL", targetAlloc: 0.5, notifiedAt: "x" }, false), { send: true });
+});
+
+Deno.test("email copy: a staged buy says so instead of 'Moved into Bitcoin'", () => {
+  assertEquals(sthCbActionCopy("BUY", 1, 0, 1).headline, "Moved into Bitcoin");
+  assertEquals(sthCbActionCopy("BUY", 1, 0, 1, null).headline, "Moved into Bitcoin");
+  const staged = sthCbActionCopy("BUY", 1, 0, 1, 0.298);
+  assertEquals(staged.headline, "Moving into Bitcoin");
+  assertEquals(staged.detail.includes("about 30%"), true);
+  assertEquals(sthCbActionCopy("BUY", 1, 0, 1, 0).detail.includes("has started"), true);
+  // (almost) fully placed → normal copy
+  assertEquals(sthCbActionCopy("BUY", 1, 0, 1, 0.99).headline, "Moved into Bitcoin");
+});

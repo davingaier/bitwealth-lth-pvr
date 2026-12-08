@@ -3025,7 +3025,15 @@
         runBtn.disabled = !canRun; runBtn.classList.toggle('btn-primary', canRun);
         runBtn.style.display = isToday ? '' : 'none';
         runMsg.textContent = isToday ? (d.reason || '') : 'Run disabled — viewing a historical trade date.';
+        const ep = d.execution_pending;
         if (d.can_run) { statusText.textContent = '⚠️ Ready to run'; statusText.style.color = '#ffc107'; }
+        else if (ep && Number(ep.customers) > 0) {
+          const bits = [];
+          if (Number(ep.usdpc) > 0) bits.push(`${Number(ep.usdpc).toLocaleString('en-US', { maximumFractionDigits: 0 })} USDPC to convert`);
+          if (Number(ep.btc) > 0) bits.push(`${Number(ep.btc).toFixed(4)} BTC to buy`);
+          statusText.textContent = `🔄 Executing in stages — ${ep.customers} client${Number(ep.customers) === 1 ? '' : 's'} waiting${bits.length ? ` (${bits.join(' · ')})` : ''}`;
+          statusText.style.color = '#fd7e14';
+        }
         else if (s.ledger || (s.decisions && d.actionable_count === 0)) { statusText.textContent = '✅ Pipeline complete'; statusText.style.color = '#28a745'; }
         else if (s.decisions) { statusText.textContent = '🔄 Orders in progress'; statusText.style.color = '#007bff'; }
         else if (!d.live_customers) { statusText.textContent = 'No live STH CB clients'; statusText.style.color = '#6c757d'; }

@@ -114,16 +114,23 @@ Deno.serve(async (req: Request) => {
   // An STH_CB customer whose decision for today does not exist yet may be about to deploy that USDT (customer 65's
   // first deposit was swept into USDPC 11 s before her all-in join decision). Sweep STH_CB cash only once today's
   // decision exists, and never when that decision is a BUY that produced no BTC buy intent (e.g. intent sizing failed).
+  // 2026-12-08: and never while the client's STH_CB target is 100 % BTC. Idle USDT then belongs in BTC — the poller's
+  // mop-up and the next decision run ("Deploy contribution") put it there. Customer 65's 12.68 USDT residue from the R1
+  // buy was pushed back towards USDPC every hour (VALR rejected each attempt).
   const sthCbDecisionToday = new Map<number, string>();
+  const sthCbAllIn = new Set<number>();
   if (sthCbIds.size > 0 && !force) {
     const { data: decRows } = await sb
       .schema("sth_cb")
       .from("decisions_daily")
-      .select("customer_id, action")
+      .select("customer_id, action, target_alloc")
       .eq("org_id", org_id)
       .eq("trade_date", todayStr)
       .in("customer_id", Array.from(sthCbIds));
-    for (const r of (decRows ?? []) as any[]) sthCbDecisionToday.set(Number(r.customer_id), String(r.action ?? ""));
+    for (const r of (decRows ?? []) as any[]) {
+      sthCbDecisionToday.set(Number(r.customer_id), String(r.action ?? ""));
+      if (Number(r.target_alloc) >= 0.999) sthCbAllIn.add(Number(r.customer_id));
+    }
   }
   if (enabledIds.length === 0) {
     return new Response(JSON.stringify({ success: true, created: 0, skipped: 0, target_customer_id: targetCustomerId, force }), {
@@ -201,7 +208,11 @@ Deno.serve(async (req: Request) => {
         // balance is reserved by an in-flight IOC order and `available` reads 0 for a few seconds (false alarm 08 Nov 02:20Z).
         const usdpcRow = (liveBalances as any[]).find((b) => String(b?.currency ?? "").toUpperCase() === "USDPC");
         const liveUsdpc = Number(usdpcRow?.total ?? usdpcRow?.available ?? 0) || 0;
-        const deltaUsdt  = +(liveUsdt  - dbUsdt).toFixed(8);
+        // Same for USDT: an open BTC buy reserves the cash, so reconcile on the TOTAL and size the sweep on `available`
+        // (49, 8 Dec 04:35Z: 21,599 USDT sat in a resting LIMIT and was reported as missing).
+        const usdtRow = (liveBalances as any[]).find((b) => String(b?.currency ?? "").toUpperCase() === "USDT");
+        const liveUsdtTotal = Math.max(0, (Number(usdtRow?.total ?? usdtRow?.available ?? 0) || 0) - heldFeeUsdt);
+        const deltaUsdt  = +(liveUsdtTotal - dbUsdt).toFixed(8);
         const deltaUsdpc = +(liveUsdpc - dbUsdpc).toFixed(8);
 
         // Always size the actual sweep off the live (real) figure.
@@ -211,8 +222,8 @@ Deno.serve(async (req: Request) => {
           // Recorded ledger balance and live VALR disagree. Surface it for manual
           // review — but never auto-correct the ledger from here.
           await logAlert(sb, "ef_sweep_usdt_to_usdpc", "warn",
-            `Recorded USDT differs from live VALR for customer ${customer_id}: DB ${dbUsdt.toFixed(2)} vs VALR ${liveUsdt.toFixed(2)} (Δ ${deltaUsdt.toFixed(2)}). Sweep sized off live balance; no ledger adjustment booked — review if persistent.`,
-            { customer_id, live_usdt: liveUsdt, db_usdt: dbUsdt, delta: deltaUsdt }, org_id, customer_id);
+            `Recorded USDT differs from live VALR for customer ${customer_id}: DB ${dbUsdt.toFixed(2)} vs VALR ${liveUsdtTotal.toFixed(2)} (Δ ${deltaUsdt.toFixed(2)}). Sweep sized off live balance; no ledger adjustment booked — review if persistent.`,
+            { customer_id, live_usdt: liveUsdtTotal, live_usdt_available: liveUsdt, db_usdt: dbUsdt, delta: deltaUsdt }, org_id, customer_id);
         }
 
         if (Math.abs(deltaUsdpc) > RECON_EPSILON_USDPC) {
@@ -242,6 +253,8 @@ Deno.serve(async (req: Request) => {
         let holdOff: string | null = null;
         if (action === undefined) {
           holdOff = "no STH_CB decision for today yet";
+        } else if (sthCbAllIn.has(customer_id)) {
+          holdOff = "STH_CB target is 100 % BTC — idle USDT is deployed to BTC, not swept";
         } else if (action === "BUY") {
           const { data: btcBuy } = await sb
             .from("order_intents")
