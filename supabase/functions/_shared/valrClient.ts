@@ -74,6 +74,47 @@ export async function getOrderBook(pair: string): Promise<{
   return await res.json();
 }
 
+// ── Order Book (LIVE, authenticated) ──────────────────────────────────────────
+// The public route above is a CACHE (2026-12-08: the same snapshot for 20+ s while the live book re-quoted every few
+// seconds, still showing bids our own orders had taken). Anything that sizes or prices an order must read this one;
+// it falls back to the public cache only when the signed call fails. Keep in sync with ef_execute_orders/valrClient.ts.
+export async function getLiveOrderBook(
+  pair: string,
+  subaccountId?: string | null,
+  credentials?: ValrRequestCredentials | null,
+): Promise<{
+  Asks: Array<{ price: string; quantity: string }>;
+  Bids: Array<{ price: string; quantity: string }>;
+  live: boolean;
+}> {
+  const p = normalisePair(pair);
+  try {
+    // deno-lint-ignore no-explicit-any
+    const book = await valrPrivateRequest("GET", `/v1/marketdata/${p}/orderbook`, undefined, subaccountId, credentials) as any;
+    if (book && Array.isArray(book.Asks) && Array.isArray(book.Bids)) return { ...book, live: true };
+  } catch (e) {
+    console.warn(`getLiveOrderBook(${p}): signed route failed, using the public cache:`, e instanceof Error ? e.message : String(e));
+  }
+  return { ...(await getOrderBook(pair)), live: false };
+}
+
+// ── Mark price (public market summary; refreshed every few seconds) ───────────
+// For BTC/USDT it tracks the global price (~0.03 % of Binance on 2026-12-08). Null when older than `maxAgeMs`.
+export async function getFreshMarkPrice(pair: string, maxAgeMs = 30_000): Promise<number | null> {
+  const p = normalisePair(pair);
+  try {
+    const res = await fetch(`${VALR_API_URL}/v1/public/${p}/marketsummary`);
+    if (!res.ok) return null;
+    const j = await res.json();
+    const mark = Number(j?.markPrice);
+    const created = Date.parse(String(j?.created ?? ""));
+    if (!(mark > 0) || !Number.isFinite(created) || Date.now() - created > maxAgeMs) return null;
+    return mark;
+  } catch (_e) {
+    return null;
+  }
+}
+
 // ── Market Summary (public, no auth) ─────────────────────────────────────────
 export async function getMarketPrice(pair: string): Promise<number> {
   const p = normalisePair(pair);

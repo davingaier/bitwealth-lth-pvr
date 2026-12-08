@@ -89,6 +89,46 @@ export async function getOrderBook(pair: string): Promise<{
   return await res.json();
 }
 
+// 0b) LIVE order book (authenticated). The public route above is a CACHE: on 2026-12-08 it kept returning the same
+//     snapshot (same LastChange) for 20+ s while the live book re-quoted every few seconds, and it showed bids our
+//     own orders had already taken. Anything that sizes or prices an order must read this one; it falls back to the
+//     public cache only when the signed call fails.
+export async function getLiveOrderBook(
+  pair: string,
+  subaccountId?: string | null,
+  credentials?: ValrRequestCredentials | null,
+): Promise<{
+  Asks: Array<{ price: string; quantity: string }>;
+  Bids: Array<{ price: string; quantity: string }>;
+  live: boolean;
+}> {
+  const p = normalisePair(pair);
+  try {
+    const book = await valrPrivateRequest("GET", `/v1/marketdata/${p}/orderbook`, undefined, subaccountId, credentials);
+    if (book && Array.isArray(book.Asks) && Array.isArray(book.Bids)) return { ...book, live: true };
+  } catch (e) {
+    console.warn(`getLiveOrderBook(${p}): signed route failed, using the public cache:`, e instanceof Error ? e.message : String(e));
+  }
+  return { ...(await getOrderBook(pair)), live: false };
+}
+
+// 0c) VALR mark price (public market summary; refreshed every few seconds). For BTC/USDT it tracks the global price
+//     (within ~0.03 % of Binance in checks on 2026-12-08). Returns null when the summary is older than `maxAgeMs`.
+export async function getFreshMarkPrice(pair: string, maxAgeMs = 30_000): Promise<number | null> {
+  const p = normalisePair(pair);
+  try {
+    const res = await fetch(`${VALR_API_URL}/v1/public/${p}/marketsummary`);
+    if (!res.ok) return null;
+    const j = await res.json();
+    const mark = Number(j?.markPrice);
+    const created = Date.parse(String(j?.created ?? ""));
+    if (!(mark > 0) || !Number.isFinite(created) || Date.now() - created > maxAgeMs) return null;
+    return mark;
+  } catch (_e) {
+    return null;
+  }
+}
+
 // 1) Place LIMIT order (used by ef_execute_orders)
 export async function placeLimitOrder(
   payload: {

@@ -33,7 +33,11 @@ const credentialCache = new Map<string, { subaccountId: string | null; credentia
 // 2026-12-08: 20 → 5. The hourly sweep no longer touches an all-in STH_CB client's USDT (it used to be the fallback
 // for residue below 20), so customer 65's 12.68 USDT left after the R1 buy sat idle; VALR's BTCUSDT minimum is 0.52.
 const MOPUP_MIN_USDT = 5;
-const MOPUP_MAX_FRACTION = 0.05; // never spend more than 5 % of the just-filled notional (anything bigger is not residue)
+// Never spend more than 5 % of what the intent has bought so far (anything bigger is not residue). 2026-12-08: the
+// base used to be the LAST order's notional — after a staged buy that is a small slice, so customer 49's mop-up was
+// capped at 104 USDT and 398 USDT stayed behind (the quantity had been planned at the signal close, 0.5 % above the
+// prices actually paid).
+const MOPUP_MAX_FRACTION = 0.05;
 
 async function valrAvailableUsdt(subaccountId: string | null, credentials: ValrRequestCredentials | null): Promise<number> {
   const res = await getBalances(subaccountId, credentials);
@@ -58,7 +62,16 @@ async function mopUpResidualUsdt(o: any, subaccountId: string | null, credential
     .eq("intent_id", o.intent_id).eq("status", "submitted");
   if (Number(openOrders ?? 0) > 0) return;
   const available = await valrAvailableUsdt(subaccountId, credentials);
-  const notional = Number(o.qty ?? 0) * Number(o.price ?? 0);
+  // everything this intent has bought so far (all its orders), in USDT
+  let notional = 0;
+  {
+    const { data: eos } = await supabase.from("exchange_orders").select("exchange_order_id").eq("intent_id", o.intent_id);
+    const ids = (eos ?? []).map((r: { exchange_order_id: string }) => r.exchange_order_id);
+    if (ids.length) {
+      const { data: fills } = await supabase.from("order_fills").select("qty, price").in("exchange_order_id", ids);
+      notional = (fills ?? []).reduce((s: number, f: { qty: number; price: number }) => s + Number(f.qty) * Number(f.price), 0);
+    }
+  }
   const spend = Math.floor(Math.min(available - 0.05, notional > 0 ? notional * MOPUP_MAX_FRACTION : available) * 100) / 100;
   if (spend < MOPUP_MIN_USDT) return;
   const coid = `${o.intent_id}-m`;
@@ -245,8 +258,13 @@ Deno.serve(async (req: Request)=>{
     // trend-exit sell on 2026-11-13 filled 1.0037 and cancelled 0.6504). Book the executed part as a fill; for BTC
     // orders re-open the intent with the remainder so ef_execute_orders places the next order.
     const isConversion = Boolean(o.raw?.usdpc_conversion);
-    const isCancelledStatus = /cancel|expired/i.test(String(valrStatus));   // IOC chunks that outran the book come back "Expired"
+    // Price-capped IOC slice of a large BTC order (ef_execute_orders phase 2): final at VALR when placed; the executor
+    // owns the intent's remaining amount. Here we only book what filled — no fallback, no re-queue, no intent error.
+    const isSlice = Boolean(o.raw?.btc_slice);
     const executedTotal = Number(last.totalExecutedQuantity ?? (Number(last.originalQuantity ?? 0) - Number(last.remainingQuantity ?? last.originalQuantity ?? 0)));
+    // IOC chunks that outran the book come back "Expired"; any finished order that executed something is a fill,
+    // whatever VALR calls the unfilled part (an IOC with a partial match may also be reported as Failed)
+    const isCancelledStatus = /cancel|expired/i.test(String(valrStatus)) || (/fail/i.test(String(valrStatus)) && executedTotal > 0);
     const partialCancelled = isCancelledStatus && executedTotal > 0;
     if (partialCancelled && !(Number(last.totalExecutedQuantity) > 0)) last = { ...last, totalExecutedQuantity: executedTotal };
     let newStatus = o.status ?? "submitted";
@@ -270,7 +288,7 @@ Deno.serve(async (req: Request)=>{
 
     // Generate alert if order was rejected by VALR
     // A rejected USDPC conversion chunk (no depth / slippage band) is expected; ef_execute_orders owns that intent and retries.
-    if (newStatus === "rejected" && o.status !== "rejected" && !isConversion) {
+    if (newStatus === "rejected" && o.status !== "rejected" && !isConversion && !isSlice) {
       const failedReason = last.failedReason || "Unknown reason";
       await logAlert(
         supabase,
@@ -297,7 +315,7 @@ Deno.serve(async (req: Request)=>{
     // 2. Fallback logic: if still submitted AND not already a fallback
     // ------------------------------------------------------------------
     const isFallbackMarket = Boolean(o.raw?.fallbackFrom);
-    if (newStatus === "submitted" && !isFallbackMarket) {
+    if (newStatus === "submitted" && !isFallbackMarket && !isSlice) {
       const submittedAt = o.submitted_at ? new Date(o.submitted_at) : null;
       const ageMs = submittedAt ? Date.now() - submittedAt.getTime() : 0;
       let shouldFallback = false;
@@ -595,7 +613,7 @@ Deno.serve(async (req: Request)=>{
       
       // Update intent status when order is rejected (a rejected USDPC *sweep* is also closed as error so it is
       // visible and the next hourly sweep creates a fresh intent; pre-buy conversions stay owned by the executor)
-      if (newStatus === "rejected" && (!isConversion || o.raw?.reason === "usdpc_sweep")) {
+      if (newStatus === "rejected" && !isSlice && (!isConversion || o.raw?.reason === "usdpc_sweep")) {
         const { error: intentError } = await supabase.from("order_intents").update({
           status: "error",
           ...(isConversion ? { note: `sweep rejected by VALR: ${last.failedReason || "unknown"}` } : {}),
@@ -660,7 +678,7 @@ Deno.serve(async (req: Request)=>{
           console.log(`ef_poll_orders: created fill record for order ${o.exchange_order_id} (qty=${fillQty}, price=${fillPrice})`);
           // BTC order partially cancelled (slippage band): hand the unfilled remainder back to the executor as a
           // pending intent; it re-sizes to the live balance and places the next order with a fresh customerOrderId.
-          if (partialCancelled && !isConversion && String(pair).replace("/", "").toUpperCase() === "BTCUSDT") {
+          if (partialCancelled && !isConversion && !isSlice && String(pair).replace("/", "").toUpperCase() === "BTCUSDT") {
             const remaining = Math.floor((Number(o.raw?.original_qty ?? o.qty ?? 0) - fillQty) * 1e8) / 1e8;
             if (remaining > 0.00001) {
               const { data: intentRow } = await supabase.from("order_intents").select("note, status, amount").eq("intent_id", o.intent_id).maybeSingle();

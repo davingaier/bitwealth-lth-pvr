@@ -1,12 +1,24 @@
 import { getServiceKey } from "../_shared/supabaseKeys.ts";
 import { requireOrgAdminAuto, unauthorizedResponse } from "../_shared/adminAuth.ts";
 import { getServiceClient } from "./client.ts";
-import { placeLimitOrder, placeMarketOrder, getOrderBook, getBalances, getOrderSummaryByCustomerOrderId, getMarketPrice } from "./valrClient.ts";
+import { placeLimitOrder, placeMarketOrder, getOrderBook, getLiveOrderBook, getFreshMarkPrice, getBalances, getOrderSummaryByCustomerOrderId, getMarketPrice } from "./valrClient.ts";
 import { logAlert } from "./alerting.ts";
 import { resolveCustomerCredentials, toRequestCredentials } from "../_shared/valrCredentials.ts";
 import { USDPC_PAIR } from "../_shared/usdpc.ts";
 import { bidDepthAtOrAbove, runProRataSell, usdpcReferencePrice } from "../_shared/usdpc_allocation.ts";
 import type { ConvCustomerState, ConvIntentState, ProRataResult, UsdpcReference } from "../_shared/usdpc_allocation.ts";
+import { runSlicedOrders } from "../_shared/btc_slicing.ts";
+import type { SliceJob } from "../_shared/btc_slicing.ts";
+
+// Supabase edge runtime: lets a request return while the work continues (background tasks).
+declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
+
+const RUN_LOCK = "ef_execute_orders";
+const RUN_LOCK_TTL_S = 150;          // ≥ the longest run (deadline 100 s + finalisation); a crashed run frees itself
+// No new order rounds after this long. A caller that waits for the answer (the pipeline chain) gets a shorter run —
+// its own request must finish inside the platform's 150 s idle limit; the every-minute background run does the rest.
+const RUN_DEADLINE_BACKGROUND_MS = 100_000;
+const RUN_DEADLINE_SYNC_MS = 60_000;
 
 // Poll just-placed USDPC conversion MARKET order(s) until they reach a FINAL
 // state (Filled/Cancelled/Failed), so the USDT they raise is actually settled
@@ -49,10 +61,57 @@ async function waitForConversionsSettled(
   }
 }
 
-Deno.serve(async (req: Request)=>{
+// One run at a time (2026-12-08). The executor is started by the pipeline chain, the every-minute retry cron and by
+// hand; two overlapping runs could both read the same pending intent and each place an order for it. The lock is a
+// row with an expiry (lth_pvr.try_run_lock) — a second caller returns immediately, a crashed run frees itself.
+// Body: { background?: boolean, btc_slice_min_usdt?: number }
+//   background          answer 202 at once and keep working (the cron's pg_net call times out after 30 s)
+//   btc_slice_min_usdt  override the size from which BTC orders are executed in price-capped slices (ops / testing)
+Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" } });
   const __caller = await requireOrgAdminAuto(req);
   if (!__caller.ok) return unauthorizedResponse(__caller);
+  // deno-lint-ignore no-explicit-any
+  let body: any = {};
+  try { body = await req.json(); } catch (_e) { body = {}; }
+  const sliceOverride = Number(body?.btc_slice_min_usdt);
+  const background = body?.background === true && typeof EdgeRuntime !== "undefined" && !!EdgeRuntime;
+  const opts: RunOptions = { background, btcSliceMinUsdt: body?.btc_slice_min_usdt != null && Number.isFinite(sliceOverride) && sliceOverride >= 0 ? sliceOverride : null };
+
+  const lockSb = getServiceClient();
+  const holder = crypto.randomUUID();
+  let locked = false;
+  try {
+    const { data: got, error: lockErr } = await lockSb.rpc("try_run_lock", { p_name: RUN_LOCK, p_holder: holder, p_ttl_seconds: RUN_LOCK_TTL_S });
+    if (lockErr) console.warn("ef_execute_orders: run lock unavailable — continuing without it:", lockErr.message);   // never block trading on the lock itself
+    else if (got === false) {
+      console.log("ef_execute_orders: another run is in progress — skipping");
+      return new Response(JSON.stringify({ skipped: "another run is in progress" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    } else locked = true;
+  } catch (e) {
+    console.warn("ef_execute_orders: run lock call failed — continuing without it:", e instanceof Error ? e.message : String(e));
+  }
+  const work = (async () => {
+    try {
+      return await runExecutor(opts);
+    } finally {
+      if (locked) {
+        try { await lockSb.rpc("release_run_lock", { p_name: RUN_LOCK, p_holder: holder }); } catch (_e) { /* expires by itself */ }
+      }
+    }
+  })();
+  if (background) {
+    EdgeRuntime!.waitUntil(work.catch((e) => console.error("ef_execute_orders: background run failed:", e)));
+    return new Response(JSON.stringify({ accepted: true }), { status: 202, headers: { "Content-Type": "application/json" } });
+  }
+  return await work;
+});
+
+interface RunOptions { btcSliceMinUsdt: number | null; background: boolean }
+
+async function runExecutor(opts: RunOptions): Promise<Response> {
+  const runStart = Date.now();
+  const runDeadline = runStart + (opts.background ? RUN_DEADLINE_BACKGROUND_MS : RUN_DEADLINE_SYNC_MS);
   const sb = getServiceClient();
   const org_id = Deno.env.get("ORG_ID");
   const todayDate = new Date().toISOString().slice(0, 10);
@@ -85,8 +144,14 @@ Deno.serve(async (req: Request)=>{
   const USDPC_TICK = 0.00001;           // VALR USDPCUSDT price increment
   const USDPC_ROUND_SLICES = 3;         // with several clients, offer a third of the visible depth per round …
   const USDPC_MIN_SLICE = 1_000;        // … but never slices smaller than this
-  const USDPC_PHASE_BUDGET_MS = 70_000; // stop starting new rounds after this; the retry cron continues
+  const USDPC_PHASE_BUDGET_MS = opts.background ? 70_000 : 45_000; // stop starting new rounds after this; the retry cron continues
   const BTC_MIN_BUY_USDT = 10;
+  // ── Large BTC orders: price-capped IOC slices (see _shared/btc_slicing.ts) ───────────────────────────────
+  const BTC_SLICE_MIN_USDT = opts.btcSliceMinUsdt ?? Number(Deno.env.get("BTC_SLICE_MIN_USDT") ?? "2000");   // smaller orders keep the maker-first LIMIT path
+  const BTC_SLICE_TOLERANCE = Number(Deno.env.get("BTC_SLICE_TOLERANCE") ?? "0.003");                         // BUY ≤ this above the mark price; SELL ≤ this below it
+  const BTC_SLICE_MIN_NOTIONAL = 5;      // USDT; VALR's BTCUSDT minimum is 0.52
+  const BTC_MAX_BASE_PER_ORDER = 2;      // VALR pair limits
+  const BTC_MAX_QUOTE_PER_ORDER = 52_000;
   const usdpcPairCode = USDPC_PAIR.replace("/", "");
   async function usdpcMarkPrice(): Promise<number> {
     const r = await fetch(`https://api.valr.com/v1/public/${usdpcPairCode}/marketsummary`);
@@ -100,37 +165,39 @@ Deno.serve(async (req: Request)=>{
   async function usdpcReference(): Promise<UsdpcReference & { mark: number }> {
     let mark = 0;
     try { mark = await usdpcMarkPrice(); } catch (_e) { /* reference does not need it when history exists */ }
-    const { data: hist } = await sb.from("usdpc_prices_daily").select("date, price_usd").lt("date", todayDate).order("date", { ascending: false }).limit(7);
+    const { data: hist } = await sb.from("usdpc_prices_daily").select("date, price_usd, raw_price_usd").lt("date", todayDate).order("date", { ascending: false }).limit(7);
+    // raw daily observations (price_usd is itself a 7-day median since 2026-12-08 — a median of medians would lag a real move by a week)
     // deno-lint-ignore no-explicit-any
-    const ref = usdpcReferencePrice((hist ?? []).map((h: any) => Number(h.price_usd)), mark);
+    const ref = usdpcReferencePrice((hist ?? []).map((h: any) => Number(h.raw_price_usd ?? h.price_usd)), mark);
     if (!(ref.price > 0)) throw new Error("no USDPC reference price (no stored history and no live mark)");
     return { ...ref, mark };
   }
-  /** Bid depth (base units) at or above `floor`. */
-  async function usdpcSellDepth(floor: number): Promise<{ depth: number; bestBid: number }> {
-    const book = await getOrderBook(USDPC_PAIR);
+  /** Bid depth (base units) at or above `floor` — from the LIVE book (the public one is a cache that still shows bids we have just taken). */
+  async function usdpcSellDepth(floor: number, acct?: { subaccountId: string | null; credentials: { apiKey: string; apiSecret: string } | null }): Promise<{ depth: number; bestBid: number }> {
+    const book = acct ? await getLiveOrderBook(USDPC_PAIR, acct.subaccountId, acct.credentials) : await getOrderBook(USDPC_PAIR);
     return { depth: bidDepthAtOrAbove(book.Bids ?? [], floor), bestBid: Number(book.Bids?.[0]?.price ?? 0) };
   }
   /** Poll one order (by customerOrderId) to a final state; returns the VALR summary (executed qty derived). */
-  async function waitFinal(customerOrderId: string, subaccountId: string | null, credentials: { apiKey: string; apiSecret: string } | null, maxMs = 15000) {
+  async function waitFinal(customerOrderId: string, subaccountId: string | null, credentials: { apiKey: string; apiSecret: string } | null, maxMs = 15000, pair: string = USDPC_PAIR) {
     const deadline = Date.now() + maxMs;
     await new Promise((r) => setTimeout(r, 400));
     // deno-lint-ignore no-explicit-any
     let last: any = null;
+    let isFinal = false;
     while (Date.now() < deadline) {
       try {
-        const s = await getOrderSummaryByCustomerOrderId(customerOrderId, USDPC_PAIR, subaccountId, credentials);
+        const s = await getOrderSummaryByCustomerOrderId(customerOrderId, pair, subaccountId, credentials);
         last = Array.isArray(s) ? s[0] : s;
         const st = String(last?.orderStatusType ?? last?.orderStatus ?? last?.status ?? "");
         // final states: Filled / Cancelled / Failed / Expired / "Partially Filled and Cancelled Due To Slippage"
         // (a plain "Partially Filled" is a resting order and is NOT final)
-        if (st === "Filled" || /cancel|fail|expired/i.test(st)) break;
+        if (st === "Filled" || /cancel|fail|expired/i.test(st)) { isFinal = true; break; }
       } catch (_e) { /* 400 while working */ }
       await new Promise((r) => setTimeout(r, 600));
     }
     const orig = Number(last?.originalQuantity ?? 0);
     const rem = Number(last?.remainingQuantity ?? orig);
-    return { summary: last, status: String(last?.orderStatusType ?? ""), executed: Math.max(0, orig - rem) };
+    return { summary: last, status: String(last?.orderStatusType ?? ""), executed: Math.max(0, orig - rem), final: isFinal };
   }
   // customers whose USDPC→USDT conversion is still incomplete after this run (BTC buy must not be finalised)
   const conversionIncomplete = new Set<number>();
@@ -269,7 +336,7 @@ Deno.serve(async (req: Request)=>{
       if (ref) {
         const refNow = ref;
         run = await runProRataSell<Acct>(custs, {
-          readDepth: () => usdpcSellDepth(floor),
+          readDepth: () => usdpcSellDepth(floor, custs[0].acct),
           sell: async (c, ci, chunk, coid, ctx) => {
             // LIMIT at the floor, immediate-or-cancel: fills only against bids at the floor or better and cancels
             // the remainder, whatever the order-book snapshot said. A synchronous VALR rejection throws; the loop
@@ -370,6 +437,24 @@ Deno.serve(async (req: Request)=>{
     }
   }
 
+  // ── Large BTC orders collected by the main loop, executed in phase 2 below ──────────────────────────────
+  // deno-lint-ignore no-explicit-any
+  type SliceRef = { intent: any; acct: Acct; side: "BUY" | "SELL"; effQty: number; btcPartial: boolean; prior: number; allIn: boolean };
+  const sliceJobs: SliceJob<SliceRef>[] = [];
+  const allInCache = new Map<number, boolean>();
+  /** Today's STH_CB decision for the customer is a BUY to 100 % BTC. */
+  async function isAllInBuy(customerId: number): Promise<boolean> {
+    if (allInCache.has(customerId)) return allInCache.get(customerId)!;
+    let v = false;
+    try {
+      const { data: dec } = await sb.schema("sth_cb").from("decisions_daily").select("action, target_alloc")
+        .eq("customer_id", customerId).eq("trade_date", todayDate).maybeSingle();
+      v = !!dec && dec.action === "BUY" && Number(dec.target_alloc) >= 0.999;
+    } catch (_e) { v = false; }
+    allInCache.set(customerId, v);
+    return v;
+  }
+
   for (const i of intents ?? []){
     try {
       if (handledConversions.has(i.intent_id)) continue;   // USDPC → USDT conversions were executed in phase 1
@@ -450,9 +535,11 @@ Deno.serve(async (req: Request)=>{
       // for the remainder, and never place a buy VALR will reject for insufficient balance.
       let effQty = Number(i.amount);
       let btcPartial = false;
+      let liveUsdtForBuy = NaN;
       if (side === "BUY") {
         let liveUsdt = NaN;
         try { const bals = await getBalances(subaccountId, credentials); liveUsdt = Number(bals["USDT"] ?? 0); } catch (_e) { /* unknown → no cap */ }
+        liveUsdtForBuy = liveUsdt;
         if (Number.isFinite(liveUsdt)) {
           const budget = Math.max(0, liveUsdt * 0.999);
           const incomplete = conversionIncomplete.has(Number(i.customer_id));
@@ -496,8 +583,9 @@ Deno.serve(async (req: Request)=>{
       // one VALR customerOrderId per attempt (an intent may need several buys across runs)
       const { count: priorBtcOrders } = await sb.from("exchange_orders").select("exchange_order_id", { count: "exact", head: true }).eq("intent_id", i.intent_id);
       if (side === "BUY" && Number(priorBtcOrders ?? 0) > 0) {
-        // never stack buys: wait while an earlier order for this intent is still open, and don't chase dust
-        const { count: openForIntent } = await sb.from("exchange_orders").select("exchange_order_id", { count: "exact", head: true }).eq("intent_id", i.intent_id).eq("status", "submitted");
+        // never stack buys: wait while an earlier RESTING order for this intent is still open, and don't chase dust
+        // (IOC slices are final at VALR the moment they are placed; their rows only wait for the poller to book the fill)
+        const { count: openForIntent } = await sb.from("exchange_orders").select("exchange_order_id", { count: "exact", head: true }).eq("intent_id", i.intent_id).eq("status", "submitted").is("raw->>btc_slice", null);
         if (Number(openForIntent ?? 0) > 0) { console.log(`BUY ${i.intent_id}: earlier order still open — skipping this run`); continue; }
         const topUpUsdt = effQty * (Number(i.limit_price) > 0 ? Number(i.limit_price) : 0);
         const stillConverting = conversionIncomplete.has(Number(i.customer_id));
@@ -510,6 +598,28 @@ Deno.serve(async (req: Request)=>{
         }
       }
       const btcCoid = Number(priorBtcOrders ?? 0) === 0 ? i.intent_id : `${i.intent_id}-r${Number(priorBtcOrders) + 1}`;
+
+      // ── Large order → price-capped IOC slices, executed after this loop together with the other large orders ──
+      const sliceRefPx = Number(i.limit_price) > 0 ? Number(i.limit_price) : 0;
+      if (!isMarketOrder && sliceRefPx > 0 && effQty * sliceRefPx >= BTC_SLICE_MIN_USDT) {
+        if (sliceJobs.some((j) => Number(j.ref.intent.customer_id) === Number(i.customer_id) && j.ref.side === side)) {
+          console.log(`${side} ${i.intent_id}: customer ${i.customer_id} already has a sliced ${side} in this run — next run`);
+          continue;
+        }
+        const converting = conversionIncomplete.has(Number(i.customer_id));
+        const allIn = side === "BUY" && await isAllInBuy(Number(i.customer_id));
+        sliceJobs.push({
+          remaining: effQty,
+          // a limit order reserves qty × limit price exactly, so the whole balance can be committed (1 cent kept back)
+          quoteBudget: side === "BUY" ? (Number.isFinite(liveUsdtForBuy) ? Math.max(0, liveUsdtForBuy - 0.01) : effQty * sliceRefPx) : null,
+          // an all-in buy spends the cash on the account, not a BTC quantity fixed at the signal price (49 was left
+          // with 398 USDT on 2026-12-08 because the fills came in below the price the quantity was planned at)
+          spendAll: allIn && !converting && Number.isFinite(liveUsdtForBuy),
+          executed: 0, quote: 0, orders: 0, uncertainQty: 0,
+          ref: { intent: i, acct, side, effQty, btcPartial, prior: Number(priorBtcOrders ?? 0), allIn },
+        });
+        continue;
+      }
       
       let orderBookPrice: string | null = null;
       let valrResp;
@@ -844,6 +954,101 @@ Deno.serve(async (req: Request)=>{
     }
   }
   
+  // ── Phase 2 — large BTC orders in price-capped IOC slices (2026-12-08; see _shared/btc_slicing.ts) ──────
+  for (const sliceSide of ["BUY", "SELL"] as const) {
+    const jobs = sliceJobs.filter((j) => j.ref.side === sliceSide);
+    if (!jobs.length) continue;
+    const res = await runSlicedOrders<SliceRef>(jobs, {
+      // live (authenticated) book + VALR's mark price as the fair-value anchor
+      readBook: async () => {
+        const [book, mark] = await Promise.all([
+          getLiveOrderBook("BTCUSDT", jobs[0].ref.acct.subaccountId, jobs[0].ref.acct.credentials),
+          getFreshMarkPrice("BTCUSDT"),
+        ]);
+        return { Asks: book.Asks ?? [], Bids: book.Bids ?? [], mark };
+      },
+      place: async (job, limitPx, qty, ctx) => {
+        const { intent: i, acct } = job.ref;
+        const coid = `${i.intent_id}-s${job.ref.prior + job.orders + 1}`;
+        const resp = await placeLimitOrder({
+          side: sliceSide, pair: "BTCUSDT", price: String(limitPx), quantity: qty.toFixed(8),
+          customerOrderId: coid, timeInForce: "IOC", postOnly: false,
+        }, acct.subaccountId, acct.credentials);
+        // recorded BEFORE waiting, so a fill can never exist on VALR without a row here; ef_poll_orders books the fill.
+        // price stays 0 (as for USDPC chunks): nothing may treat this row as a resting LIMIT to "fall back" from.
+        const { error: insErr } = await sb.from("exchange_orders").insert({
+          org_id, exchange_account_id: acct.exchange_account_id, intent_id: i.intent_id, ext_order_id: resp?.orderId ?? resp?.id,
+          pair: "BTC/USDT", side: sliceSide, price: 0, qty,
+          status: "submitted",
+          raw: { valr: resp, subaccountId: acct.subaccountId, order_type: "LIMIT_IOC", btc_slice: true, limit_price: limitPx, customer_order_id: coid,
+                 round: ctx.round, anchor: ctx.anchor, anchor_kind: ctx.anchorKind, depth_at_place: ctx.depth, tolerance: BTC_SLICE_TOLERANCE, intent_price: i.limit_price },
+        });
+        if (insErr) {
+          await logAlert(sb, "ef_execute_orders", "error",
+            `BTC slice ${coid} was placed on VALR but could not be recorded: ${insErr.message} — book it by hand (order ${resp?.orderId ?? resp?.id})`,
+            { customer_id: i.customer_id, intent_id: i.intent_id, ext_order_id: resp?.orderId ?? resp?.id, side: sliceSide, qty, limit_price: limitPx }, org_id, i.customer_id);
+        }
+        const fin = await waitFinal(coid, acct.subaccountId, acct.credentials, 15000, "BTCUSDT");
+        const avg = Number(fin.summary?.averagePrice);
+        return { executed: fin.executed, avgPrice: avg > 0 ? avg : null, final: fin.final };
+      },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      now: () => Date.now(),
+    }, {
+      side: sliceSide, tolerance: BTC_SLICE_TOLERANCE, tick: 1, qtyDecimals: 8, minNotional: BTC_SLICE_MIN_NOTIONAL,
+      maxBasePerOrder: BTC_MAX_BASE_PER_ORDER, maxQuotePerOrder: BTC_MAX_QUOTE_PER_ORDER,
+      // the maker's quote moves in and out of the cap every few seconds: keep looking (reads are cheap, orders are
+      // only sent when something is inside the cap) until the run's deadline
+      maxRounds: 30, maxIdleRounds: 40, replenishMs: 2000, deadline: runDeadline,
+    });
+
+    const plan = res.lastPlan;
+    const tolPct = +(BTC_SLICE_TOLERANCE * 100).toFixed(2);
+    const capTxt = plan
+      ? `limit ${plan.limitPx} (${tolPct}% ${sliceSide === "BUY" ? "above" : "below"} ${plan.anchorKind === "mark" ? "mark price" : (sliceSide === "BUY" ? "best bid" : "best ask")} ${plan.anchor}; ${plan.depth.toFixed(8)} BTC inside it at the last look)`
+      : "no two-sided BTC/USDT quote";
+    for (const job of jobs) {
+      const { intent: i, effQty, btcPartial, allIn } = job.ref;
+      const refPx = Number(i.limit_price);
+      const converting = conversionIncomplete.has(Number(i.customer_id));
+      const cashSpent = sliceSide === "BUY" && job.quoteBudget != null && job.quoteBudget < BTC_MIN_BUY_USDT;
+      // what this run still owes: the planned quantity, or — for an all-in buy — whatever the remaining cash buys
+      let rest = Math.max(0, effQty - job.executed - job.uncertainQty);
+      if (cashSpent) rest = 0;
+      else if (job.spendAll && job.uncertainQty <= 0) rest = Math.max(0, job.quoteBudget ?? 0) / refPx;
+      const unfunded = btcPartial ? Math.max(0, Number(i.amount) - effQty) : 0;       // still waiting for USDPC → USDT
+      let left = Math.floor((unfunded + rest) * 1e8) / 1e8;
+      // all-in, conversion still running, quantity used up (fills were cheaper than planned): keep the intent alive
+      // so the USDT still to come has something to execute against
+      if (allIn && converting && left * refPx < BTC_MIN_BUY_USDT) left = Math.ceil(((BTC_MIN_BUY_USDT * 2) / refPx) * 1e8) / 1e8;
+      const done = left * refPx < BTC_MIN_BUY_USDT;
+      const avg = job.executed > 0 ? job.quote / job.executed : 0;
+      const baseNote = String(i.note ?? "").split(" | ")[0];
+      const summary = `sliced ${sliceSide}: ${job.executed.toFixed(8)} BTC in ${job.orders} IOC order(s)${avg ? ` @ avg ${avg.toFixed(2)}` : ""} this run; ${done ? "complete" : `${left.toFixed(8)} BTC left`}; ${capTxt}; stop=${res.stop}`;
+      const note = `${baseNote} | ${summary}`.slice(0, 500);
+      await sb.from("order_intents").update(done ? { status: "executed", note } : { amount: left, note }).eq("intent_id", i.intent_id);
+      console.log(`BTC ${i.intent_id} (customer ${i.customer_id}): ${summary}`);
+      if (job.orders > 0) successCount++;
+
+      if (job.uncertainQty > 0) {
+        await logAlert(sb, "ef_execute_orders", "warn",
+          `BTC ${sliceSide} slice for customer ${i.customer_id}: VALR did not confirm the outcome of an order for ${job.uncertainQty.toFixed(8)} BTC within 15 s — counted as traded so it cannot be traded twice; the poller books what really filled`,
+          { customer_id: i.customer_id, intent_id: i.intent_id, uncertain_qty: job.uncertainQty, left }, org_id, i.customer_id);
+      }
+      if (!done || res.stop === "error") {
+        // one notice per intent: the order is being worked in slices (repeats go to the function log)
+        const { count: already } = await sb.schema("public").from("alert_events").select("alert_id", { count: "exact", head: true })
+          .eq("component", "ef_execute_orders").eq("customer_id", i.customer_id).is("resolved_at", null).like("message", `%in slices%intent ${i.intent_id}%`);
+        if (Number(already ?? 0) === 0) {
+          await logAlert(sb, "ef_execute_orders", res.stop === "error" ? "warn" : "info",
+            `BTC ${sliceSide} for customer ${i.customer_id} is being executed in slices — ${job.executed.toFixed(8)} BTC done this run, ${left.toFixed(8)} BTC left; ${capTxt}${res.stop === "error" ? `; VALR rejected an order: ${String(res.error ?? "").slice(0, 160)}` : ""}; retried every minute (intent ${i.intent_id})`,
+            { customer_id: i.customer_id, intent_id: i.intent_id, executed: job.executed, left, orders: job.orders, stop: res.stop, error: res.error ?? null,
+              limit_price: plan?.limitPx ?? null, anchor: plan?.anchor ?? null, depth: plan?.depth ?? null, tolerance: BTC_SLICE_TOLERANCE }, org_id, i.customer_id);
+        }
+      }
+    }
+  }
+
   console.info(`ef_execute_orders: success=${successCount}, errors=${errorCount}`);
   
   // --- NEW: Initiate WebSocket monitoring for submitted orders ---
@@ -920,4 +1125,4 @@ Deno.serve(async (req: Request)=>{
   }
   
   return new Response("ok");
-});
+}

@@ -3,11 +3,142 @@
 
 **Author:** Dav / GPT  
 **Status:** Production-ready design – supersedes SDD_v0.5  
-**Last updated:** 2026-12-07 (v0.6.229)
+**Last updated:** 2026-12-08 (v0.6.231)
 
 ---
 
 ## 0. Change Log
+
+### v0.6.231 – Execution follow-ups: sliced BTC orders, run lock, 1-minute retry, sturdier USDPC price, credential-alarm rule, all-in residue
+**Date:** 2026-12-08 · **Status:** ✅ Deployed (`ef_execute_orders`, `ef_poll_orders`, `ef_fetch_usdpc_price`, `ef_sweep_usdt_to_usdpc`); migrations `20261208_valr_cred_alarm_trading_customers.sql`, `20261208_execution_followups.sql` applied; verified live with two small orders
+
+Davin: apply the credential-alarm rule and the four follow-ups from v0.6.230, and explain why 49 still held 398 USDT.
+
+**1. Why 49 had 398.01 USDT (and 65 had 12.68).** A buy intent is a BTC *quantity*, planned at the signal close
+($47,428.06). The fills averaged $47,203, so the planned 2.3488 BTC cost ~$500 less than the cash raised. The poller's
+mop-up exists for exactly this, but its cap was "5 % of the last order's notional" — after a staged buy the last order
+was a $2,059 slice, so it spent $104 and stopped. Fixes: (a) mop-up cap = 5 % of everything the intent has bought;
+(b) a sliced all-in buy spends the cash on the account, not the planned quantity (`spendAll`). The two residues were
+bought today through the new path (below): 49 → 0.85 USDT left, 65 → 0.01 USDT left.
+
+**2. Large BTC orders in price-capped slices** (`_shared/btc_slicing.ts`, executor *Phase 2*). VALR's BTC/USDT book is
+one maker: 0.02–0.7 BTC near the top (less while it is being hit), a ladder of 0.012 BTC lots at +0.4 / +0.6 / +1.1 %,
+then nothing until +27 %. The old path (post-only LIMIT → one MARKET order → wait 10 min) swept the top *and* the ladder
+until VALR's band cut it off: 49's last 0.86 BTC took 62 min and eight sweeps. Orders ≥ `BTC_SLICE_MIN_USDT` (2,000;
+120-day history is bimodal: < 2k or > 10k) now go as **LIMIT IOC** orders capped at `BTC_SLICE_TOLERANCE` (0.3 %) from
+**VALR's mark price** (tracks the global price to ~0.03 %; ignored when the live book disagrees with it, then the best
+price on our own side is the anchor). The loop re-reads the book every ~2 s for the length of the run and only sends an
+order when something is inside the cap; several clients share the visible depth pro rata, rotating who goes first; the
+remainder stays `pending`. Works for sells as well. Smaller orders keep the maker-first path unchanged.
+  - Correction to v0.6.230: 49 paid ~0.5 % more per BTC than 999 mostly because BTC rose while his USDPC waited for
+    bids (47,019 at 00:51Z → 47,200–47,600 from 04:25Z). The ladder lots themselves cost roughly $80–90 of the ~$550.
+  - **The public order book is a cache.** Found by the first live slice: the public route showed 0.0218 BTC inside the
+    cap, two IOC orders "did not match", the third filled at a price the snapshot never showed. Side by side the public
+    book kept one `LastChange` for 20+ s while the authenticated `/v1/marketdata/{pair}/orderbook` re-quoted every few
+    seconds (the maker's ask moves between ~+0.1 % and ~+0.6 % over fair). This is almost certainly also the cause of the 04:20Z
+    below-floor sells. `getLiveOrderBook()` (signed; falls back to the cache) now feeds both the BTC slices and the
+    USDPC depth read.
+  - Live results: 65 — 0.00026543 BTC @ 47,744 (3 IOC orders, 2 without a match; first build, bid anchor);
+    49 — 0.00832936 BTC @ 47,682, one order, mark 47,641 (+0.09 %), cap 47,783.
+**3. Run lock.** `lth_pvr.run_locks` + `try_run_lock / release_run_lock` (row with expiry; advisory locks do not span
+PostgREST calls). A second `ef_execute_orders` call returns `{"skipped":"another run is in progress"}`; a crashed run
+frees itself after 150 s; if the lock RPC itself fails the run proceeds (trading is never blocked by the lock).
+Observed live: two simultaneous calls → one ran, one skipped.
+**4. Retry every minute, in the background.** `usdpc_conversion_retry` `*/10` → `* * * * *`; it sends
+`{"background": true}` so the executor answers 202 and keeps working (`EdgeRuntime.waitUntil`) — no pg_net timeouts.
+Pending BTC sells are retried too. Runs that a caller waits for (pipeline chain) stop starting new rounds after 60 s,
+background runs after 100 s.
+**5. USDPC valuation price.** `usdpc_prices_daily.price_usd` = median of the last 7 daily observations
+(`raw_price_usd`; bid/ask mid when the quote is tight, else last trade; `bid_usd / ask_usd / last_usd / basis` kept).
+The raw print moved > 0.5 % on 11 of 193 days (max 2.0 %); the median on 3 (max 1.5 %). Today: raw 1.2096 (mid),
+valuation 1.20423 instead of the 02:30Z print 1.1855 made by our own sells. History not restated. A warn alert fires
+when an observation is > 3 % from the median. The executor's sell floor reads the raw observations.
+**6. `lthpvr_std_dca_roll` unscheduled.** `ef_std_dca_roll` returned 503 BOOT_ERROR daily; `std_dca_ledger` is empty and
+the benchmark rows come from the ledger poster / `carry_forward_daily_balances`. Function left in place.
+**7. Credential-read alarm.** Customers with live order activity (pending intent, or an exchange order touched inside
+the window) no longer glue separate cron bursts together; they still count as enumerated customers when read inside a
+burst. Replay of today's log: 1 alert → 0. Simulated 8-customer enumeration at 75 s/read during the staged buy, with
+and without the trading customer among the targets: caught at the same second as before. New index
+`exchange_orders(intent_id)`.
+
+**Poller.** IOC slices (`raw.btc_slice`) are only booked — no fallback, no re-queue, no intent error; a finished order
+that executed anything is a fill whatever VALR calls the rest.
+**Sweep.** Reconciliation skipped while a customer's orders are executing (second false "USDT differs" at 05:35Z).
+**Verification.** 35 unit tests (`btc_slicing` 5, `usdpc_price` 2, `usdpc_allocation` 11, `sth_cb_live`); `deno check`
+= baseline; lock, 202 background answer, mark anchor and fills observed in production; VALR after the residue buys —
+49: 2.35656782 BTC / 0.85 USDT, 65: 0.02355307 BTC / 0.01 USDT.
+**Not yet proven.** The slice loop has only traded $12 and $398. How fast the maker re-quotes after being hit — and so
+how long a $100k order takes at a 0.3 % cap — is unknown until the next large signal; `BTC_SLICE_TOLERANCE` is the knob.
+**Observed, not changed.** For small orders the poller's "price moved 0.25 %" test compares the resting limit with the
+*last trade*, which is usually stale on this pair, so the post-only LIMIT is replaced by a MARKET order within seconds.
+
+### v0.6.230 – First live all-in R1 buy: staged execution made fair (pro-rata LIMIT-IOC USDPC conversions, anchored floor) + 2 live defects
+**Date:** 2026-12-08 · **Status:** ✅ Deployed (`ef_execute_orders` v123, `ef_poll_orders`, `ef_sweep_usdt_to_usdpc`, `ef_sth_cb_generate_decisions` v45), migration `20261208_sth_cb_status_staged_execution.sql` applied; all three clients 100 % in BTC, ledger = VALR at 07:07Z
+
+**What happened.** The 7 Dec close ($47,428) fired R1; decisions were written at 00:50:26Z for 999, 65 and 49 and the
+"Moved into Bitcoin" e-mail went to all three at 00:51. The executor processed customers one after another with MARKET
+chunks: 999 sold 12,541 USDPC @ 1.2040, 65 sold 928 @ 1.1963, 49 sold 27,891 @ 1.1915 — and then the USDPC/USDT book was
+empty (41,360 of bids against 106,769 needed; the market maker did not return until 04:20Z). 999 and 65 were fully in
+BTC by 01:10Z; 49 was 30 % in and had been told otherwise.
+
+| Client | USDPC sold | USDPC VWAP | BTC bought (gross) | BTC VWAP | Complete |
+|---|---|---|---|---|---|
+| 999 | 12,541.30 | 1.20403 | 0.32119226 | 46,970.03 | 01:10Z |
+| 65 | 927.51 | 1.19634 | 0.02330885 | 47,018.61 | 00:51Z (12.68 USDT residue → tomorrow's run) |
+| 49 | 93,300.34 | 1.19421 | 2.35012521 | 47,202.86 | 05:40Z (398 USDT residue → tomorrow's run) |
+
+**The seven fixes (Davin: "fix all 7, start with 1 and 2").**
+1. **Pro-rata sharing.** `_shared/usdpc_allocation.ts` (`allocateProRata`, `runProRataSell`, `rotated`,
+   `bidDepthAtOrAbove`, `usdpcReferencePrice`). `ef_execute_orders` gained a *Phase 1* that converts for every customer
+   with a pending SELL conversion before the main loop: slices of depth ÷ 3 (min 1,000) shared in proportion to what
+   each still needs, rotating start, ≤ 12 rounds / 70 s. Replay of the 00:50 book: all three fill 22.9 % at 1.199–1.203
+   instead of 100 / 100 / 30 % at 1.204 / 1.196 / 1.192.
+2. **Anchored floor.** Floor = `USDPC_MAX_SLIPPAGE` (1 %) below the median of the last 7 `usdpc_prices_daily` rows before
+   today (1.20423 → 1.19219), not below VALR's "mark" (= last trade, which our own sells drag down).
+3. **E-mail wording.** `sthCbActionCopy(..., placedFraction)` → "Moving into Bitcoin … about N % placed" while funding or
+   BTC intents are still pending.
+4. **No repeat e-mails.** `positionChangeNotice()` in `_shared/sth_cb_live.ts`: later-day continuation / residue buys are
+   silent unless the client topped up (`notify_skipped = continuation | residue`).
+5. **Residue.** Poller mop-up minimum 20 → 5 USDT; the hourly sweep holds off while today's STH_CB `target_alloc ≥ 0.999`
+   (it had tried to push 65's 12.68 USDT back into USDPC at 01:35, 02:35 and 03:35 — VALR rejected each).
+6. **Fee on cancelled LIMITs.** The open-order status route carries no fee; the poller now re-reads the history summary
+   after cancelling a partly filled LIMIT and corrects the fill (999: fee 0.00002284 BTC booked; ledger = VALR).
+7. **Dashboard.** `sth_cb.get_pipeline_status` returns `execution_pending {customers, usdpc, btc}` and reports
+   "In progress – …" instead of complete; `get_customer_pipeline_status` shows amber "staged / waiting for bids"; Admin UI
+   status line "🔄 Executing in stages — N client(s) waiting (… USDPC to convert · … BTC to buy)".
+
+**Two defects found by trading live — both mine, both fixed the same hour.**
+- **Sold below the floor (≈ 57.85 USDT, client 49).** The first Phase 1 build (04:20Z) still used MARKET orders sized
+  from the public order book. Round 2 read a snapshot that had not yet dropped our own round-1 fills and sold 15,000
+  USDPC at 1.19 / 1.188 against a 1.19219 floor. Every chunk is now a **LIMIT at the floor with `timeInForce: "IOC"`**
+  (v122, 04:28:44Z): it can fill better than the limit, never worse. Verified with a 1-USDPC probe order, then live at
+  04:30 (17,999 @ 1.19524) and 04:40 (15,109.71 @ 1.19796, 1,299.34 @ 1.1925). An IOC that finds no bid comes back
+  `Failed` / "did not match" — normal; excluded from the rejection alert in v123. Unit test reproduces the stale-snapshot
+  case for MARKET vs IOC.
+- **Poller overwrote the amount still awaiting funding.** A partial-slippage re-queue set 49's pending BTC intent from
+  0.86265782 to 0.02903416 BTC and closed it, leaving 21,724 USDT idle (04:30–04:33Z). The re-queue now *adds* to a
+  still-pending intent; the intent was restored by hand and the buy resumed at 04:33.
+
+**Observed, not changed.** 49's last 0.86 BTC took eight 10-minute cycles (04:38–05:40Z): each passive LIMIT expired
+unfilled and each MARKET replacement was cut off by VALR's slippage band after $2–10k. BTC/USDT on VALR is thin at this
+size; cost ≈ 0.5 % vs 999's average price.
+
+**Alerts.** Sweep reconciliation raised two false "USDT differs" warnings for 49 (cash reserved in an open order; fills
+not yet posted to the ledger) — it now compares TOTAL balances and skips reconciliation while the customer's orders are
+executing. `valr_credential_access` critical at 04:40:09Z = false positive (Davin resolved): all calls came from the
+edge runtime plus three operator probe calls; 49's continuous signing bridged the :30 cron burst and the :35 sweep into
+one "burst" and customer 54's earlier read had just left the 10-minute window. Replay of the day's log: current rule
+fires once, a rule that stops the ≤ 2 busiest customers (≥ 15 reads) from bridging bursts fires zero times — **proposed,
+not applied** (security control; Davin to decide).
+
+**Verification.** 74 unit tests pass (`usdpc_allocation.test.ts` 11 incl. the 8 Dec replay; `sth_cb_live.test.ts`,
+`sth_cb_strategy_logic.test.ts`); `deno check` shows only baseline errors; UI inline scripts pass `node --check`;
+status functions md5-match the migration. Ledger vs VALR at 07:07Z — 49: 2.34824514 BTC / 398.01 USDT; 65: 0.02328857 /
+12.68; 999: 0.32090971 / 0.05.
+
+**Open.** No correction e-mail was sent to 49 for the 00:51 "Moved into Bitcoin" (Davin's call). Follow-ups offered:
+credential-alarm bridge rule, smarter BTC execution for large orders, a run-lock on `ef_execute_orders`, a sturdier daily
+USDPC valuation price, disabling the dead `ef_std_dca_roll` cron (503 BOOT_ERROR).
 
 ### v0.6.229 – Rules panel: next-close price at which each ROC condition flips
 **Date:** 2026-12-07 · **Status:** ✅ Deployed (`ef_sth_cb_tracker` v49, `ef_sth_cb_bt_execute` v53), tracker rebuilt `{chain:false}`; decisions unchanged

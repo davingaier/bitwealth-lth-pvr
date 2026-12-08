@@ -218,7 +218,31 @@ Deno.serve(async (req: Request) => {
         // Always size the actual sweep off the live (real) figure.
         effectiveUsdt = liveUsdt;
 
-        if (Math.abs(deltaUsdt) > RECON_EPSILON_USDT) {
+        // While today's orders are still executing, fills are on VALR but not yet in balances_daily (the ledger poster
+        // runs at :05/:35, the same minute as this sweep) — a divergence then is timing, not a discrepancy
+        // (49, 8 Dec 05:35Z: three buys from the previous 25 min reported as 10,920 USDT missing).
+        let executing = false;
+        if (Math.abs(deltaUsdt) > RECON_EPSILON_USDT || Math.abs(deltaUsdpc) > RECON_EPSILON_USDPC) {
+          const { data: todays } = await sb
+            .from("order_intents")
+            .select("intent_id, status")
+            .eq("customer_id", customer_id)
+            .eq("trade_date", todayStr);
+          const rows = (todays ?? []) as { intent_id: string; status: string }[];
+          executing = rows.some((r) => r.status === "pending");
+          if (!executing && rows.length) {
+            const { data: recent } = await sb
+              .from("exchange_orders")
+              .select("exchange_order_id")
+              .in("intent_id", rows.map((r) => r.intent_id))
+              .gte("updated_at", new Date(Date.now() - 40 * 60_000).toISOString())
+              .limit(1);
+            executing = !!recent?.length;
+          }
+          if (executing) console.log(`sweep: customer ${customer_id} — orders executing; reconciliation skipped (ΔUSDT ${deltaUsdt.toFixed(2)}, ΔUSDPC ${deltaUsdpc.toFixed(4)})`);
+        }
+
+        if (!executing && Math.abs(deltaUsdt) > RECON_EPSILON_USDT) {
           // Recorded ledger balance and live VALR disagree. Surface it for manual
           // review — but never auto-correct the ledger from here.
           await logAlert(sb, "ef_sweep_usdt_to_usdpc", "warn",
@@ -226,7 +250,7 @@ Deno.serve(async (req: Request) => {
             { customer_id, live_usdt: liveUsdtTotal, live_usdt_available: liveUsdt, db_usdt: dbUsdt, delta: deltaUsdt }, org_id, customer_id);
         }
 
-        if (Math.abs(deltaUsdpc) > RECON_EPSILON_USDPC) {
+        if (!executing && Math.abs(deltaUsdpc) > RECON_EPSILON_USDPC) {
           // USDPC on VALR doesn't match the ledger-derived balance. This most
           // commonly means a manual USDPC buy/sell was executed directly on VALR
           // without going through the pipeline. Alert for manual review; no
